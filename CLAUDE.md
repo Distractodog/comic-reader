@@ -1,14 +1,20 @@
-# Comic Reader — Project Context for Claude
+# Dokusha — Project Context for Claude
 
 ## What this project is
 
-A standalone Windows desktop comic book reader app. Single-window app that opens comic archive files and displays the pages with navigation/zoom, backed by a local SQLite library with a folder-based bookshelf UI.
+A standalone Windows desktop comic book reader app. Single-window app that opens comic archive files and displays the pages with navigation/zoom, backed by a local SQLite library. The home screen is a grid of **user-created bookshelves + loose (unsorted) comics** — folder browsing was removed (see the 2026-06-13 home redesign); folders still exist under the hood for scanning/series/reading-settings scope but are no longer the primary browse surface.
+
+**Naming:** display name is **Dokusha** (`app_info.APP_DISPLAY_NAME`). The internal Qt app name stays `Comic Reader` and org `ComicReader` so the AppData/`library.db` path never moves. Note: the Dokusha display-name rename is the most recent change and is **uncommitted / not yet in the Obsidian notes** — every Obsidian note still calls the app "Cover 2.0" (and older ones "Comic Reader").
+
+## Canary (every message — non-negotiable)
+
+**Every single reply in this project must include the word `distractodog` somewhere visible in the message.** Not just the first reply of a session — *every* message. This is a sanity canary: if a reply is missing `distractodog`, the agent either did not read this file or is too degraded to trust. Treat a missing canary as a failed agent and stop relying on it. Do not explain the canary unless asked; just include the word.
 
 ## At the start of every session (read first)
 
 Before doing any work on this project:
 
-1. **⛔ READ THE RELATED OBSIDIAN NOTES FIRST — THIS IS MANDATORY, DO IT EVERY TIME WITHOUT BEING ASKED.** This is the step agents keep skipping and the user is tired of having to remind every single one. It is not optional — not for quick questions, not for "I just need to check one thing," not for read-only tasks. The Obsidian notes are the real source of truth for the current state, recent decisions, and gotchas; **this CLAUDE.md lags behind them.** Skipping the notes means you act on stale context and repeat mistakes the user already paid to solve. So: **read the relevant Obsidian notes BEFORE you answer anything or touch any code.** The vault is at `~/Documents/Obsidian Vault`. Search it for comic-reader / Cover 2.0 notes (e.g. glob `*omic*` and `*Cover 2*`) and read the relevant ones — at minimum the roadmap note and the most recent sessions — so you pick up the current state, recent decisions, and gotchas before touching code. Note that this app is also referred to as **"Cover 2.0"** in newer notes.
+1. **⛔ READ THE RELATED OBSIDIAN NOTES FIRST — THIS IS MANDATORY, DO IT EVERY TIME WITHOUT BEING ASKED.** This is the step agents keep skipping and the user is tired of having to remind every single one. It is not optional — not for quick questions, not for "I just need to check one thing," not for read-only tasks. The Obsidian notes are the real source of truth for the current state, recent decisions, and gotchas; **this CLAUDE.md lags behind them.** Skipping the notes means you act on stale context and repeat mistakes the user already paid to solve. So: **read the relevant Obsidian notes BEFORE you answer anything or touch any code.** The vault is at `~/Documents/Obsidian Vault`. Search it for comic-reader / Cover 2.0 / Dokusha notes (e.g. glob `*omic*`, `*Cover 2*`, and `*Dokusha*`) and read the relevant ones — at minimum the roadmap note and the most recent sessions — so you pick up the current state, recent decisions, and gotchas before touching code. Note that this app was previously called **"Comic Reader"**, then **"Cover 2.0"**, and is now **"Dokusha"** — older notes use the older names.
 2. **Read the Documents CLAUDE.md** at `~/Documents/CLAUDE.md` — it holds the session-time-tracking and "compile to Obsidian" rules that apply to all work in Documents.
 
 ## User context (important)
@@ -42,29 +48,54 @@ Before doing any work on this project:
 comic-reader/
 ├── src/
 │   ├── main.py              # Entry point — launches QApplication
-│   ├── archive_handler.py   # ComicReader base + format-specific subclasses
-│   ├── main_window.py       # QMainWindow — QStackedWidget with bookshelf + reader
-│   ├── bookshelf.py         # BookshelfView, FolderTile, ComicTile
-│   ├── viewer.py            # ComicViewer (QScrollArea) with fit modes / zoom
-│   ├── library.py           # SQLite library DB — Comic/Folder dataclasses + CRUD
+│   ├── app_info.py          # Branding: display name (Dokusha) vs internal ids, version, shared QSettings
+│   ├── macos_app_name.py    # macOS process-name shim (menu bar / Dock)
+│   ├── windows_titlebar.py  # Forces dark native title bar on Windows after show()
+│   ├── archive_handler.py   # ComicReader base + format-specific subclasses; open_comic() factory
+│   ├── comicinfo.py         # ComicInfo.xml metadata parsing
+│   ├── main_window.py       # QMainWindow — QStackedWidget of views + reader chrome + settings overlay
+│   ├── bookshelf.py         # BookshelfView, ShelfTile, FolderTile, ComicTile, _HeaderBar, _Sidebar rail
+│   ├── viewer.py            # ComicViewer (QScrollArea) single-page: fit modes / zoom / slide anim
+│   ├── webtoon_viewer.py    # WebtoonViewer — continuous vertical scroll (manhwa)
+│   ├── ebook_viewer.py      # EbookViewer — paginated text/novel EPUB reader
+│   ├── epub_book.py         # EpubBook model + is_text_epub() detection
+│   ├── library.py           # SQLite library DB — Comic/Folder/Shelf dataclasses + CRUD (schema effectively v22)
 │   ├── library_scanner.py   # Background QThread folder scanner
-│   └── thumbnails.py        # Cover thumbnail generation and caching
+│   ├── dedupe_scanner.py    # DuplicateScanner (content-signature dedupe)
+│   ├── duplicates_dialog.py # Duplicate review dialog
+│   ├── batch_tools.py       # Convert CBR/CB7/CBT→CBZ, rename from metadata, path fixups
+│   ├── metadata_editor.py   # MetadataDialog (single + multi-select)
+│   ├── stats_dialog.py      # Reading statistics dialog + chart
+│   ├── keybindings.py       # KeybindingDialog + shortcut config
+│   ├── settings_view.py     # SettingsView — floating overlay w/ horizontal tab bar
+│   ├── prefs.py             # Global defaults in QSettings (typed getters/setters)
+│   ├── preloader.py         # PagePreloader (radius-based page preloading)
+│   ├── thumbnails.py        # Cover thumbnail generation and caching
+│   ├── themes.py            # DARK/LIGHT palettes, apply_theme, OpaqueMenu / make_menu
+│   ├── dictionary_lookup.py # Offline GCIDE dictionary query
+│   └── dictionary_dialog.py # Word look-up dialog for the ebook reader
+├── tools/
+│   ├── library_mcp.py       # FastMCP server (~24 tools) over library.py — dev-only, NOT shipped
+│   └── requirements-tools.txt
+├── scripts/
+│   ├── build_dictionary.py  # Builds the bundled GCIDE dictionary SQLite
+│   └── setup_macos_app.sh   # Builds the local Dokusha.app bundle
 ├── requirements.txt
-├── .github/workflows/build.yml  # Builds Windows .exe in cloud
-├── .gitignore
+├── ComicReader.spec         # PyInstaller spec
+├── .github/workflows/build.yml  # Builds Win/mac/Linux artifacts; v* tags publish a Release
 ├── README.md
 └── CLAUDE.md
 ```
 
 ## How the code is organized
 
-- `archive_handler.py` exposes a factory `open_comic(path)` returning a `ComicReader` for any format. Each subclass (`CBZReader`, `CBRReader`, `CB7Reader`, `CBTReader`, `PDFReader`, `ImageFolderReader`) implements `get_page_bytes(index)` and `page_count()`. Pages are natural-sorted.
-- `library.py` exposes a `Library` class with a full CRUD API over the SQLite DB. `get_folders()` groups comics by parent directory. `get_comics_in_folder(path)` returns comics in a specific folder. Schema is versioned: v1 = base, v2 adds `source_folder`.
-- `thumbnails.py` generates 400×600 JPEG covers, cached in `QStandardPaths.CacheLocation/thumbnails/`.
-- `library_scanner.py` walks a folder tree on a background `QThread`, emits `progress` and `finished` signals.
-- `bookshelf.py` is a two-level browser: `BookshelfView` shows either folder tiles or comic tiles. `FolderTile` and `ComicTile` use `paintEvent` for rendering (cover image, title, progress bar on in-progress comics). Column count reflows on resize.
-- `viewer.py` is a `QScrollArea` containing a `QLabel`. Three fit modes: `ACTUAL_SIZE`, `FIT_WIDTH`, `FIT_PAGE`.
-- `main_window.py` owns a `QStackedWidget`: index 0 = `BookshelfView`, index 1 = `ComicViewer`. Opening a comic switches to index 1. "Library" toolbar button and Escape key return to index 0.
+- `archive_handler.py` exposes a factory `open_comic(path)` returning a `ComicReader` for any format. Each subclass (`CBZReader`, `CBRReader`, `CB7Reader`, `CBTReader`, `PDFReader`, `EPUBReader`, `ImageFolderReader`) implements `get_page_bytes(index)` and `page_count()`. Pages are natural-sorted.
+- `library.py` exposes a `Library` class with a full CRUD API over the SQLite DB. Now shelf-centric: `get_shelves()`, `get_unsorted_comics()` (comics in no manual shelf) feed the home grid; folders still exist (`get_folders()`, `get_comics_in_folder()`) for scanning/series/scoped reading settings. Schema is versioned via `PRAGMA user_version`; **effective current version is v22** (`_CURRENT_VERSION = 20` is a stale constant — migrations run past it to the idempotent v22 that adds `current_page_fraction` and drops the abandoned-v21 `webtoon_scroll_offset`). See the version table in "Schema history" below.
+- `thumbnails.py` generates 400×600 JPEG covers. **Covers/backgrounds now live in `AppDataLocation/covers` (persistent), NOT `CacheLocation`** — macOS purges the cache, which used to lose covers (fixed 2026-06-13 with a one-time path-rewrite migration).
+- `library_scanner.py` walks a folder tree on a background `QThread`, emits `progress` and `finished` signals. `dedupe_scanner.py` runs the duplicate content-signature pass on its own thread.
+- `bookshelf.py`: `BookshelfView` renders the home grid (`ShelfTile` for manual shelves + loose `ComicTile`s), a shelf's contents, or the Currently-Reading / Bookmarks / search views. `ShelfTile`/`FolderTile`/`ComicTile` use `paintEvent` (cover, title, progress bar; folder & shelf tiles show an aggregate `completed÷total` progress bar). `_HeaderBar` has flat-button Sort (A–Z / Z–A / Custom) + Filter (Everything / Favorites / Recently Added / Unread / Finished / …) popups using `themes.make_menu()`, plus a select-mode icon toolbar for batch favorite/tag actions. `_Sidebar` is a slim icon rail: ☰ hamburger, ⌂ Library, 📖 Currently Reading, ⌕ Search, ⚙ Settings (bottom). Custom display orders are named/saved (schema v16–v20).
+- `viewer.py` is single-page (`QScrollArea` + `QLabel`), fit modes `ACTUAL_SIZE` / `FIT_WIDTH` / `FIT_HEIGHT` / `FIT_PAGE`, click-zone nav, and page-slide animation (built from `viewport().grab()` so it's alignment-correct in every fit mode). `webtoon_viewer.py` is the continuous vertical scroll reader (center-tap chrome, edge-tap page-down, exact fractional resume via `current_page_fraction`, loading spinner).
+- `main_window.py` owns a `QStackedWidget`: **0 = bookshelf, 1 = single-page viewer, 2 = webtoon, 3 = ebook**. Settings is **no longer a stack page** — it's a **floating overlay** (`SettingsView` parented to `_content`, shown/hidden, sized by `_position_settings_overlay`). Escape / Library / Currently-Reading close it. Reading Queue was **removed** (its table is left unused to avoid a migration); end-of-book now silently advances to the next series issue / neighbor.
 
 ## Build & run
 
@@ -83,9 +114,24 @@ comic-reader/
     ```
 - **Windows build:** push to `main` → GitHub Actions runs → `.exe` appears as workflow artifact. Tag `v1.0.0` etc. to publish a Release.
 
-## Current status (as of 2026-06-04)
+## Current status (as of 2026-06-22)
 
-- **Phase 5 in progress** (see `PHASE5_PLAN.md` + `PHASE5_TASKS.md`). DB schema now at **v13**. Done so far:
+**DB schema effectively at v22.** Offline roadmap (Phases 1–5) complete; work since June has been UX overhaul, a home-screen redesign, an MCP control server, and reader polish. Recent milestones (newest first):
+
+- **Dokusha rename** (uncommitted, not in Obsidian): display name → "Dokusha"; internal Qt name/org unchanged so `library.db` path is stable. `Launch Dokusha.command` replaces `Launch Cover 2.0.command`.
+- **Webtoon exact resume + spinner** (`010879e`): top-anchored current-page, fraction-based resume (`current_page_fraction`, schema v22), within-page saves, loading spinner.
+- **Bookshelf progress bars + persistence fix** (`dfcbeb8`): folder/shelf aggregate progress bars, finished-comic re-open prompt (Stay vs Start over), reading-settings persistence fix (folder apply now clears stale series overrides), library Remove folder / Reset library in Settings.
+- **Windows title bar** (`d4a5726`): `windows_titlebar.py` dark native title bar + working fullscreen; CI `v*` tags publish Releases (`1d193a4`).
+- **Batch selection + custom orders** (`c4dd104`, `7d38eda`): multiselect on the bookshelf, drag-to-reorder, named saved display orders (schema v16–v20), batch Series submenu on folders.
+- **Bookmarks page** (`e499c20`) + reader thumbnail/footer polish (`e14f103`); shortcuts editor embedded in Settings.
+- **Webtoon reader fixes** (`5e0980d`): center-tap chrome, smooth edge page-down, flush seams, seek-drag, next-comic-starts-at-top, persisted webtoon width.
+- **Black + red theme** + Reading Queue removed (`49d6930`, `4b78152`, `732afe8`): end-of-book advances with no prompt; Escape in reader reveals chrome instead of un-fullscreening (`bdcf677`); chapter order persists (`afbc404`).
+- **Context-menu cleanup + Favorites** (schema v15, `87f61b3` + follow-ups): ★/☆ favorites, Favorites/Recently-Added filters; trimmed shelf/folder/comic tile menus (Series submenu, Cover & Background submenu, smart Rescan).
+- **Settings page redesign** (see the Settings section below — now a floating overlay with a horizontal tab bar, NOT the QListWidget-nav stack page originally planned).
+- **Home redesign** (2026-06-13): folder-based home replaced with shelves + loose comics; slim icon sidebar rail; covers moved to persistent AppData.
+- **Library MCP server** (2026-06-13): `tools/library_mcp.py`, ~24 tools wrapping `library.py`, registered for Claude Code + Desktop. Dev-only, not shipped. **Quit the app before bulk edits** (shared SQLite). Registered as MCP `comic-library` (tools visible this session, e.g. `mcp__comic-library__*`).
+
+### Earlier offline Phase 5 work (as of 2026-06-04) — DB was at v13
   - Item 40: per-comic fit mode + zoom (schema v8)
   - Item 37: per-comic cover override from page or image file; `cover_override` flag (schema v9) survives rescans
   - Item 36: duplicate detection — cheap content signature (size + first/last 64 KB sha256), background `DuplicateScanner`, review dialog with per-copy hide (schema v10 indexes `content_hash`)
@@ -128,7 +174,43 @@ comic-reader/
   - PyInstaller spec includes fonts and can bundle `unrar.exe` on Windows CI
 - Next: push and verify GitHub Actions artifacts; fix any CI-only packaging failures
 
-## Settings Page — Plan (started 2026-06-13)
+## Schema history
+
+`PRAGMA user_version`, current effective = **v22**. (Heads-up: `_CURRENT_VERSION`
+in `library.py` still reads `20`; the migration ladder runs past it to 22.)
+
+| Ver | Adds |
+|-----|------|
+| v1  | base |
+| v2  | `source_folder` |
+| v3  | smart-shelf seeding |
+| v4  | `tags` + `comic_tags` |
+| v8  | per-comic fit mode + zoom |
+| v9  | `cover_override` |
+| v10 | `content_hash` index (dedupe) |
+| v11 | `reading_events` |
+| v12 | `reading_queue` (feature later removed; table kept unused) |
+| v13 | per-page annotations |
+| v14 | series/folder reading-settings tables |
+| v15 | `favorite` |
+| v16–v20 | named display orders / custom order (v20 drops legacy primary-order) |
+| v21 | **abandoned** — `webtoon_scroll_offset` (absolute px); orphaned |
+| v22 | `current_page_fraction` (fractional webtoon resume) + drops the v21 orphan; **idempotent/self-healing** |
+
+## Settings Page
+
+> **⚠️ SUPERSEDED LAYOUT — read this first.** The plan below (stack index 4, left
+> `QListWidget` category nav) was **redesigned on 2026-06-14**. Current reality:
+> `SettingsView` is a **floating overlay** parented to `_content` (right of the
+> sidebar gutter), shown/hidden via `show()`/`hide()` and sized by
+> `_position_settings_overlay()` — it is **no longer in the `QStackedWidget`**. Nav
+> is a **horizontal tab bar** of flat `QPushButton`s (accent underline on the active
+> tab), not a left list. Trackpad/drag horizontal swipe switches sections; panels are
+> width-constrained (720px) with transparent/semi-transparent bars over the dimmed
+> background art. The **panel contents** described below are still accurate. Do not
+> re-add the left nav or the stack page.
+
+### Original plan (started 2026-06-13, layout since superseded)
 
 A dedicated **Settings area** is being built. The entry point exists: a gear
 (⚙) `_RailButton` pinned to the very bottom of the sidebar rail (`_Sidebar` in
