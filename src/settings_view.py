@@ -32,21 +32,7 @@ from smooth_scroll import SmoothWheelScroller
 from app_info import APP_DISPLAY_NAME, APP_REPO_URL, APP_VERSION
 from keybindings import ACTIONS, KeybindingManager
 
-SECTIONS: list[tuple[str, str]] = [
-    ("Appearance", "Theme, animations, tile size, shelves, and sidebar defaults."),
-    ("Reading", "Default fit mode, reading mode, spread, zoom, and direction."),
-    ("Ebook & Text", "Default font size and family for text EPUBs."),
-    ("Library & Data", "Manage folders, the thumbnail cache, and import/export."),
-    ("Shortcuts", "Customize keyboard shortcuts."),
-    ("Sidebar", "Choose which views and shelves appear in the rail."),
-    ("About", "App version and project info."),
-]
-
-_CONTENT_FONT_SCALE = 1.125
-
-
-def _scaled_px(px: int) -> int:
-    return round(px * _CONTENT_FONT_SCALE)
+SECTIONS = ["Appearance", "Reading", "Ebooks", "Library", "Shortcuts", "About"]
 
 
 def _qt_value(value) -> int:
@@ -54,39 +40,28 @@ def _qt_value(value) -> int:
 
 
 class _SettingsPanel(QWidget):
-    """Base panel: heading + blurb, then a body column of rows.
+    """Base panel: heading, then a body column of rows.
 
     Subclasses add controls via ``self._row(...)`` / ``self.body``. Registered
     labels and checkboxes are recoloured in ``apply_theme``.
     """
 
-    def __init__(self, title: str, blurb: str, parent=None):
+    def __init__(self, title: str, parent=None):
         super().__init__(parent)
         self._labels: list[QLabel] = []
         self._checks: list[QCheckBox] = []
         self._dividers: list[QFrame] = []
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(36, 30, 36, 30)
+        outer.setContentsMargins(40, 32, 40, 40)
         outer.setSpacing(18)
 
         self._heading = QLabel(title)
-        head_font = QFont("Libre Baskerville")
-        head_font.setPixelSize(_scaled_px(20))
-        self._heading.setFont(head_font)
-
-        self._blurb = QLabel(blurb)
-        self._blurb.setWordWrap(True)
-        blurb_font = QFont()
-        blurb_font.setPixelSize(_scaled_px(13))
-        self._blurb.setFont(blurb_font)
-
+        self._heading.setFont(themes.ui_font(24, QFont.Weight.DemiBold))
         outer.addWidget(self._heading)
-        outer.addWidget(self._blurb)
-        outer.addSpacing(4)
 
         self.body = QVBoxLayout()
-        self.body.setSpacing(28)
+        self.body.setSpacing(22)
         outer.addLayout(self.body)
         outer.addStretch(1)
 
@@ -101,17 +76,14 @@ class _SettingsPanel(QWidget):
         left = QVBoxLayout()
         left.setSpacing(2)
         lbl = QLabel(label_text)
-        lbl.setFont(QFont("Libre Baskerville", -1))
-        lbl_font = QFont("Libre Baskerville")
-        lbl_font.setPixelSize(_scaled_px(13))
+        lbl_font = themes.ui_font(14)
         lbl.setFont(lbl_font)
         self._labels.append(lbl)
         left.addWidget(lbl)
         if hint:
             hint_lbl = QLabel(hint)
             hint_lbl.setWordWrap(True)
-            hint_font = QFont()
-            hint_font.setPixelSize(_scaled_px(11))
+            hint_font = themes.ui_font(12)
             hint_lbl.setFont(hint_font)
             hint_lbl.setObjectName("hint")
             self._labels.append(hint_lbl)
@@ -121,14 +93,13 @@ class _SettingsPanel(QWidget):
         if isinstance(control, QCheckBox):
             self._checks.append(control)
             font = control.font()
-            font.setPixelSize(_scaled_px(13))
+            font.setPixelSize(14)
             control.setFont(font)
-        control.setMinimumWidth(180)
+        control.setFixedWidth(280)
         if isinstance(control, (QComboBox, QFontComboBox, QSpinBox)):
             font = control.font()
-            font.setPixelSize(_scaled_px(13))
+            font.setPixelSize(14)
             control.setFont(font)
-            control.setFixedWidth(220)
         h.addWidget(control, 0, Qt.AlignmentFlag.AlignTop)
         self.body.addWidget(row)
 
@@ -144,8 +115,7 @@ class _SettingsPanel(QWidget):
 
     def _subheading(self, text: str) -> QLabel:
         lbl = QLabel(text)
-        f = QFont("Libre Baskerville")
-        f.setPixelSize(_scaled_px(16))
+        f = themes.ui_font(15, QFont.Weight.DemiBold)
         lbl.setFont(f)
         self._labels.append(lbl)
         self.body.addWidget(lbl)
@@ -155,12 +125,7 @@ class _SettingsPanel(QWidget):
 
     def apply_theme(self, c: dict) -> None:
         self._heading.setStyleSheet(f"color: {c['text']}; background: transparent;")
-        self._blurb.setStyleSheet(
-            f"color: {c['text_secondary']}; background: transparent;"
-        )
         for lbl in self._labels:
-            if lbl is self._blurb:
-                continue
             if lbl.objectName() == "hint":
                 lbl.setStyleSheet(
                     f"color: {c['text_secondary']}; background: transparent;"
@@ -195,7 +160,7 @@ def _combo(items: list[tuple[str, object]], current) -> QComboBox:
 # ----------------------------------------------------------------------------
 class AppearancePanel(_SettingsPanel):
     def __init__(self, owner: "SettingsView", parent=None):
-        super().__init__(*SECTIONS[0], parent)
+        super().__init__(SECTIONS[0], parent)
         self._owner = owner
 
         self._theme = _combo(
@@ -267,7 +232,7 @@ class AppearancePanel(_SettingsPanel):
 # ----------------------------------------------------------------------------
 class ReadingPanel(_SettingsPanel):
     def __init__(self, owner: "SettingsView", parent=None):
-        super().__init__(*SECTIONS[1], parent)
+        super().__init__(SECTIONS[1], parent)
         self._owner = owner
 
         self._fit = _combo(
@@ -349,7 +314,7 @@ class ReadingPanel(_SettingsPanel):
 # ----------------------------------------------------------------------------
 class EbookPanel(_SettingsPanel):
     def __init__(self, owner: "SettingsView", parent=None):
-        super().__init__(*SECTIONS[2], parent)
+        super().__init__(SECTIONS[2], parent)
         self._owner = owner
 
         self._size = QSpinBox()
@@ -370,7 +335,7 @@ class EbookPanel(_SettingsPanel):
         self._row(
             "Font family",
             self._use_family,
-            hint="When off, text EPUBs use the app's default serif font.",
+            hint="When off, text EPUBs use the app's own serif font.",
         )
         self._row("", self._family)
 
@@ -387,7 +352,7 @@ class EbookPanel(_SettingsPanel):
 # ----------------------------------------------------------------------------
 class LibraryPanel(_SettingsPanel):
     def __init__(self, owner: "SettingsView", parent=None):
-        super().__init__(*SECTIONS[3], parent)
+        super().__init__(SECTIONS[3], parent)
         self._owner = owner
 
         self._subheading("Folders")
@@ -420,7 +385,7 @@ class LibraryPanel(_SettingsPanel):
     def _btn(self, label: str, action: str) -> QPushButton:
         b = QPushButton(label)
         font = b.font()
-        font.setPixelSize(_scaled_px(13))
+        font.setPixelSize(14)
         b.setFont(font)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.clicked.connect(lambda: self._owner.library_action.emit(action))
@@ -467,7 +432,7 @@ class _ShortcutButton(QPushButton):
 
 class ShortcutsPanel(_SettingsPanel):
     def __init__(self, owner: "SettingsView", parent=None):
-        super().__init__(*SECTIONS[4], parent)
+        super().__init__(SECTIONS[4], parent)
         self._owner = owner
         self._manager = KeybindingManager()
         self._buttons: dict[str, _ShortcutButton] = {}
@@ -475,7 +440,7 @@ class ShortcutsPanel(_SettingsPanel):
         for action_id, meta in ACTIONS.items():
             btn = _ShortcutButton(self._manager.get(action_id))
             font = btn.font()
-            font.setPixelSize(_scaled_px(13))
+            font.setPixelSize(14)
             btn.setFont(font)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.captured.connect(lambda seq, aid=action_id: self._set_shortcut(aid, seq))
@@ -487,7 +452,7 @@ class ShortcutsPanel(_SettingsPanel):
         self._divider()
         reset = QPushButton("Reset all to defaults")
         font = reset.font()
-        font.setPixelSize(_scaled_px(13))
+        font.setPixelSize(14)
         reset.setFont(font)
         reset.setCursor(Qt.CursorShape.PointingHandCursor)
         reset.clicked.connect(self._reset_all)
@@ -525,39 +490,20 @@ class ShortcutsPanel(_SettingsPanel):
 
 
 # ----------------------------------------------------------------------------
-# Sidebar
-# ----------------------------------------------------------------------------
-class SidebarPanel(_SettingsPanel):
-    def __init__(self, owner: "SettingsView", parent=None):
-        super().__init__(*SECTIONS[5], parent)
-        note = QLabel(
-            "The sidebar rail currently shows a fixed set of items (Library, "
-            "Currently Reading, Search, Settings). Per-shelf visibility options "
-            "will appear here once shelves can be pinned to the rail."
-        )
-        note.setWordWrap(True)
-        note.setObjectName("hint")
-        self._labels.append(note)
-        self._full(note)
-
-
-# ----------------------------------------------------------------------------
 # About
 # ----------------------------------------------------------------------------
 class AboutPanel(_SettingsPanel):
     def __init__(self, owner: "SettingsView", parent=None):
-        super().__init__(*SECTIONS[6], parent)
+        super().__init__(SECTIONS[5], parent)
 
         self._name = QLabel(APP_DISPLAY_NAME)
-        nf = QFont("Libre Baskerville")
-        nf.setPixelSize(_scaled_px(22))
+        nf = themes.ui_font(22)
         self._name.setFont(nf)
         self._labels.append(self._name)
         self._full(self._name)
 
         self._version = QLabel(f"Version {APP_VERSION}")
-        version_font = QFont()
-        version_font.setPixelSize(_scaled_px(13))
+        version_font = themes.ui_font(14)
         self._version.setFont(version_font)
         self._labels.append(self._version)
         self._full(self._version)
@@ -565,8 +511,7 @@ class AboutPanel(_SettingsPanel):
         self._link = QLabel(
             f'<a href="{APP_REPO_URL}">{APP_REPO_URL}</a>'
         )
-        link_font = QFont()
-        link_font.setPixelSize(_scaled_px(13))
+        link_font = themes.ui_font(14)
         self._link.setFont(link_font)
         self._link.setOpenExternalLinks(True)
         self._link.setTextInteractionFlags(
@@ -576,8 +521,7 @@ class AboutPanel(_SettingsPanel):
 
         self._divider()
         self._blurb2 = QLabel(
-            "100% offline. No accounts, no telemetry, no required cloud — your "
-            "library stays on your machine."
+            "Works offline. Your library stays on this computer."
         )
         self._blurb2.setWordWrap(True)
         self._blurb2.setObjectName("hint")
@@ -627,15 +571,14 @@ class SettingsView(QWidget):
         # ----- header -----
         header = QWidget()
         header.setObjectName("SettingsHeader")
-        header.setFixedHeight(60)
+        header.setFixedHeight(48)
         header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(30, 0, 16, 0)
+        header_layout.setContentsMargins(24, 0, 16, 0)
         header_layout.setSpacing(10)
 
         self._title = QLabel("Settings")
-        title_font = QFont("Libre Baskerville")
-        title_font.setPixelSize(20)
+        title_font = themes.ui_font(15, QFont.Weight.Bold)
         self._title.setFont(title_font)
 
         header_layout.addWidget(self._title)
@@ -646,12 +589,12 @@ class SettingsView(QWidget):
         self._tab_bar = QWidget()
         self._tab_bar.setObjectName("SettingsTabBar")
         self._tab_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._tab_bar.setFixedHeight(60)
+        self._tab_bar.setFixedHeight(48)
         tab_layout = QHBoxLayout(self._tab_bar)
-        tab_layout.setContentsMargins(16, 0, 16, 0)
+        tab_layout.setContentsMargins(12, 0, 16, 0)
         tab_layout.setSpacing(2)
         self._tab_btns: list[QPushButton] = []
-        for i, (title, _) in enumerate(SECTIONS):
+        for i, title in enumerate(SECTIONS):
             btn = QPushButton(title)
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -669,7 +612,6 @@ class SettingsView(QWidget):
             EbookPanel(self),
             LibraryPanel(self),
             ShortcutsPanel(self),
-            SidebarPanel(self),
             AboutPanel(self),
         ]
         self._scroll_viewports: set = set()
@@ -747,23 +689,23 @@ class SettingsView(QWidget):
             f"#SettingsPanel QComboBox, #SettingsPanel QFontComboBox,"
             f" #SettingsPanel QSpinBox {{ background: {c['input_bg']};"
             f" color: {c['text']}; border: 1px solid {c['border']};"
-            f" border-radius: 4px; padding: 4px 8px;"
-            f" font-size: {_scaled_px(13)}px; }}"
-            f"#SettingsPanel QPushButton {{ font-size: {_scaled_px(13)}px; }}"
+            f" border-radius: 2px; padding: 6px 8px;"
+            f" font-size: 14px; }}"
+            f"#SettingsPanel QPushButton {{ font-size: 14px; }}"
         )
         self._render_background()
         hbg = QColor(c["header_bg"])
         header_semi = f"rgba({hbg.red()},{hbg.green()},{hbg.blue()},180)"
         self._header.setStyleSheet(
             f"#SettingsHeader {{ background: {header_semi};"
-            f" border-bottom: 1px solid {c['border']}; }}"
+            f" border: none; }}"
         )
         self._title.setStyleSheet(f"color: {c['text']}; background: transparent;")
         self._tab_bar.setStyleSheet(
             f"#SettingsTabBar {{ background: {header_semi}; }}"
             f"QPushButton {{ color: {c['text_secondary']}; background: transparent;"
             f" border: none; border-bottom: 2px solid transparent;"
-            f" border-radius: 0; padding: 10px 14px; font-size: 13px; }}"
+            f" border-radius: 0; padding: 12px 12px; font-size: 14px; }}"
             f"QPushButton:checked {{ color: {c['text']};"
             f" border-bottom: 2px solid {c['accent']}; }}"
             f"QPushButton:hover:!checked {{ color: {c['text']};"

@@ -26,6 +26,10 @@ from PyQt6.QtGui import QImage
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tiff", ".tif"}
 
 
+# Stops Windows flashing a console window for every page.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def _configure_rar_tool() -> None:
     """Prefer a bundled unrar binary when running from PyInstaller."""
     bundled_dir = Path(getattr(sys, "_MEIPASS", ""))
@@ -51,6 +55,8 @@ def _resolve_rar_extractor() -> tuple[str, str]:
         if candidate.exists():
             return str(candidate), "unrar"
 
+    # Windows 10 and later include a tar that reads RAR files.
+    windows_tar = Path(os.environ.get("SystemRoot", ""), "System32", "tar.exe")
     for tool, backend in (
         (rarfile.UNRAR_TOOL, "unrar"),
         ("unrar", "unrar"),
@@ -59,6 +65,7 @@ def _resolve_rar_extractor() -> tuple[str, str]:
         ("7z", "7z"),
         (rarfile.BSDTAR_TOOL, "bsdtar"),
         ("bsdtar", "bsdtar"),
+        (str(windows_tar) if sys.platform == "win32" else "", "bsdtar"),
     ):
         if not tool:
             continue
@@ -82,13 +89,15 @@ def _extract_rar_member(
         cmd = [tool, "-q", "-o", "-", "-p", "", archive, member]
     elif backend == "bsdtar":
         # rarfile's bsdtar command line is broken on macOS (-f ends up bound to "--").
-        cmd = [tool, "-x", "--to-stdout", "-f", archive, member]
+        # Names are patterns to bsdtar, so page names like "[Group] 01.jpg" need escaping.
+        pattern = "".join("\\" + ch if ch in "\\*?[]" else ch for ch in member)
+        cmd = [tool, "-x", "--to-stdout", "-f", archive, pattern]
     elif backend == "7z":
         cmd = [tool, "e", "-so", "-bb0", "-p", archive, member]
     else:
         raise RuntimeError(f"Unsupported RAR backend: {backend}")
 
-    proc = subprocess.run(cmd, capture_output=True)
+    proc = subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", "replace").strip()
         if not err:
@@ -177,17 +186,33 @@ class CBRReader(_ArchiveReader):
         self._tool, self._backend = _resolve_rar_extractor()
         self._rar = rarfile.RarFile(file_path)
         self.pages = self._filter_and_sort(self._rar.namelist())
+        self._unpacked: tempfile.TemporaryDirectory | None = None
 
     def _read_page(self, index: int) -> bytes:
-        return _extract_rar_member(
-            self._tool,
-            self._backend,
-            self.file_path,
-            self.pages[index],
-        )
+        member = self.pages[index]
+        if self._unpacked is None:
+            try:
+                return _extract_rar_member(self._tool, self._backend, self.file_path, member)
+            except RuntimeError:
+                if self._backend != "bsdtar":
+                    raise
+            # Windows' tar cannot be asked for some page names (Japanese ones,
+            # for example), but unpacks them fine.
+            folder = tempfile.TemporaryDirectory(prefix="dokusha-")
+            subprocess.run(
+                [self._tool, "-x", "-f", self.file_path, "-C", folder.name],
+                capture_output=True, creationflags=_NO_WINDOW,
+            )
+            self._unpacked = folder
+        page = Path(self._unpacked.name, member)
+        if not page.is_file():
+            raise RuntimeError(f"Could not extract page from RAR archive: {member}")
+        return page.read_bytes()
 
     def _close(self):
         self._rar.close()
+        if self._unpacked is not None:
+            self._unpacked.cleanup()
 
 
 class CB7Reader(_ArchiveReader):

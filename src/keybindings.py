@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from app_info import writable_location
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
@@ -46,7 +47,7 @@ ACTIONS: dict[str, dict] = {
 def _config_path() -> Path:
     from PyQt6.QtCore import QStandardPaths
     base = Path(
-        QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
+        writable_location(QStandardPaths.StandardLocation.AppConfigLocation)
     )
     base.mkdir(parents=True, exist_ok=True)
     return base / "keybindings.json"

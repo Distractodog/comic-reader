@@ -3,13 +3,13 @@
 import sys
 from pathlib import Path
 
-from PyQt6.QtGui import QFont, QFontDatabase, QIcon
+from PyQt6.QtGui import QFontDatabase, QIcon
 from PyQt6.QtWidgets import QApplication
 
 from app_info import APP_DISPLAY_NAME, APP_INTERNAL_NAME, APP_ORGANIZATION
 from macos_app_name import apply_macos_app_name
 from main_window import MainWindow
-from themes import DARK, app_stylesheet
+from themes import DARK, app_stylesheet, ui_font
 
 
 def resource_path(relative: str) -> Path:
@@ -19,7 +19,9 @@ def resource_path(relative: str) -> Path:
 
 
 def app_icon() -> QIcon | None:
-    path = resource_path("assets/app-icon.png")
+    path = resource_path(
+        "assets/app-icon.png" if sys.platform == "darwin" else "assets/app-window.ico"
+    )
     if path.exists():
         return QIcon(str(path))
     return None
@@ -36,22 +38,33 @@ def _activate_macos_app() -> None:
         pass
 
 
+def prepare(app: QApplication) -> None:
+    """Fonts and base style, before any window exists."""
+    app.setStyle("Fusion")
+    # Bundled serif, used for the text of ebooks.
+    for ttf in resource_path("fonts").glob("*.ttf"):
+        QFontDatabase.addApplicationFont(str(ttf))
+    app.setFont(ui_font(14))
+    app.setStyleSheet(app_stylesheet(DARK))
+
+
+def _windows_identity() -> None:
+    """Own taskbar button and icon, and a mark that the app is running."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Dokusha.ComicReader")
+    ctypes.windll.kernel32.CreateMutexW(None, False, "DokushaIsRunning")
+
+
 def main():
     apply_macos_app_name(APP_DISPLAY_NAME)
+    _windows_identity()
     app = QApplication(sys.argv)
     app.setOrganizationName(APP_ORGANIZATION)
     app.setApplicationName(APP_INTERNAL_NAME)
     app.setApplicationDisplayName(APP_DISPLAY_NAME)
-    app.setStyle("Fusion")
-
-    fonts_dir = resource_path("fonts")
-    for ttf in fonts_dir.glob("*.ttf"):
-        QFontDatabase.addApplicationFont(str(ttf))
-
-    font = QFont("Libre Baskerville", 11)
-    font.setFamilies(["Libre Baskerville", "Georgia", "Times New Roman", "serif"])
-    app.setFont(font)
-    app.setStyleSheet(app_stylesheet(DARK))
+    prepare(app)
 
     icon = app_icon()
     if icon is not None:

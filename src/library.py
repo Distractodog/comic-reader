@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app_info import writable_location
+
 import json
 import os
 import re
@@ -121,7 +123,7 @@ class Comic:
 def _default_db_path() -> Path:
     from PyQt6.QtCore import QStandardPaths
     base = Path(
-        QStandardPaths.writableLocation(
+        writable_location(
             QStandardPaths.StandardLocation.AppDataLocation
         )
     )
@@ -232,10 +234,18 @@ def _comic_series_sort_key(c: Comic) -> tuple:
     return (1, nat)
 
 
+def natural_key(text: str) -> tuple:
+    """Sorts "Chapter 2" before "Chapter 10"."""
+    return tuple(
+        (0, int(part), "") if part.isdecimal() else (1, 0, part)
+        for part in re.split(r"(\d+)", text.lower()) if part
+    )
+
+
 def _sort_comics(comics: list, sort_by: str, order: str) -> list:
     reverse = order.lower() == "desc"
     if sort_by == "title":
-        return sorted(comics, key=lambda c: (c.title or Path(c.file_path).stem).lower(), reverse=reverse)
+        return sorted(comics, key=lambda c: natural_key(c.title or Path(c.file_path).stem), reverse=reverse)
     if sort_by == "date_added":
         return sorted(comics, key=lambda c: c.date_added or "", reverse=reverse)
     if sort_by == "last_read":
@@ -246,7 +256,7 @@ def _sort_comics(comics: list, sort_by: str, order: str) -> list:
         return list(reversed(ordered)) if reverse else ordered
     if sort_by == "custom":
         return list(comics)
-    return sorted(comics, key=lambda c: (c.title or Path(c.file_path).stem).lower())
+    return sorted(comics, key=lambda c: natural_key(c.title or Path(c.file_path).stem))
 
 
 def apply_custom_display_order(comics: list[Comic], order_ids: list[int]) -> list[Comic]:
@@ -1963,6 +1973,64 @@ class Library:
             "SELECT name FROM tags ORDER BY name COLLATE NOCASE"
         ).fetchall()
         return [r["name"] for r in rows]
+
+    def data_version(self) -> int:
+        """Changes whenever another program writes to the library."""
+        return self._conn.execute("PRAGMA data_version").fetchone()[0]
+
+    def get_tag_counts(self) -> list[tuple[str, int]]:
+        """Every tag with how many visible comics have it, alphabetically."""
+        rows = self._conn.execute(
+            "SELECT t.name, COUNT(*) AS n FROM tags t"
+            " JOIN comic_tags ct ON ct.tag_id = t.id"
+            " JOIN comics c ON c.id = ct.comic_id AND c.hidden = 0"
+            " GROUP BY t.id ORDER BY t.name COLLATE NOCASE"
+        ).fetchall()
+        return [(r["name"], r["n"]) for r in rows]
+
+    def get_tagged_comic_ids(self) -> set[int]:
+        return {r[0] for r in self._conn.execute("SELECT DISTINCT comic_id FROM comic_tags")}
+
+    def get_comics_with_tags(
+        self, tags: list[str], *, sort_by: str = "title", order: str = "asc"
+    ) -> list[Comic]:
+        """Comics that have every one of these tags."""
+        if not tags:
+            return []
+        found = self.get_comics_with_tag(tags[0], sort_by=sort_by, order=order)
+        for tag in tags[1:]:
+            ids = {c.id for c in self.get_comics_with_tag(tag)}
+            found = [c for c in found if c.id in ids]
+        return found
+
+    def rename_tag(self, old: str, new: str) -> None:
+        """Rename a tag everywhere. If the new name exists, the two are merged."""
+        new = " ".join(new.split())
+        if not new:
+            return
+        ids = [r["comic_id"] for r in self._conn.execute(
+            "SELECT ct.comic_id FROM comic_tags ct JOIN tags t ON t.id = ct.tag_id"
+            " WHERE t.name = ? COLLATE NOCASE", (old,)).fetchall()]
+        with self.transaction() as cur:
+            other = cur.execute(
+                "SELECT id FROM tags WHERE name = ? COLLATE NOCASE"
+                " AND name != ? COLLATE NOCASE", (new, old)).fetchone()
+            if other is None:
+                cur.execute("UPDATE tags SET name = ? WHERE name = ? COLLATE NOCASE", (new, old))
+                return
+            for comic_id in ids:
+                cur.execute("INSERT OR IGNORE INTO comic_tags (comic_id, tag_id) VALUES (?, ?)",
+                            (comic_id, other["id"]))
+            cur.execute("DELETE FROM comic_tags WHERE tag_id IN"
+                        " (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)", (old,))
+        self._prune_unused_tags()
+
+    def delete_tag(self, name: str) -> None:
+        """Take a tag off every comic."""
+        with self.transaction() as cur:
+            cur.execute("DELETE FROM comic_tags WHERE tag_id IN"
+                        " (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)", (name,))
+        self._prune_unused_tags()
 
     def get_tags_for_comic(self, comic_id: int) -> list[str]:
         """Return tags for a comic, sorted alphabetically."""

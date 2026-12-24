@@ -1,5 +1,9 @@
 """MCP server exposing the Dokusha / Comic Reader library as callable tools.
 
+Run with ``--simple`` for a local model: a short set of tools with short
+answers, which only uses tags that exist unless told to make a new one, and
+cannot delete anything.
+
 This is a thin wrapper over `src/library.py` — every tool maps to an existing
 `Library` method, so it can only do what the app's own UI can do. It opens the
 SAME SQLite database the app uses (resolved via the app's org/app names, not a
@@ -7,13 +11,14 @@ hardcoded path), so changes here show up in the app after a refresh/relaunch.
 
 Run by Claude via .mcp.json; not part of the shipped PyInstaller app.
 
-SAFETY: the app keeps the DB open while running. SQLite WAL tolerates this, but
-the app won't see writes until it reloads. Prefer to quit Dokusha before bulk
-edits. Use `app_status` to check whether the app is currently running.
+The app can stay open: it notices changes made here within a few seconds and
+shows them.
 """
 
 from __future__ import annotations
 
+import difflib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -50,8 +55,15 @@ def _lib() -> Library:
 
 def _app_is_running() -> bool:
     try:
+        if sys.platform == "win32":
+            # The app holds this named mutex while it is open (see main.py).
+            import ctypes
+            handle = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, "DokushaIsRunning")
+            if handle:
+                ctypes.windll.kernel32.CloseHandle(handle)
+            return bool(handle)
         out = subprocess.run(
-            ["pgrep", "-f", "src/main.py"],
+            ["pgrep", "-f", "src/main.py|Dokusha.app"],
             capture_output=True, text=True, timeout=5,
         )
         return bool(out.stdout.strip())
@@ -100,9 +112,8 @@ def _full(c) -> dict:
 
 @mcp.tool()
 def app_status() -> dict:
-    """Report the database path and whether the Dokusha app is currently
-    running. Check this before bulk edits — writes made while the app is open
-    won't appear until it is reloaded."""
+    """Report the database path, how many comics there are, and whether the
+    Dokusha app is open. Changes show up in the open app within seconds."""
     with _lib() as lib:
         comics = lib.get_all_comics()
         folders = lib.get_folders()
@@ -111,12 +122,6 @@ def app_status() -> dict:
         "app_running": _app_is_running(),
         "comic_count": len(comics),
         "folder_count": len(folders),
-        "advice": (
-            "App is running — quit Dokusha (Cmd+Q) before bulk edits, or "
-            "reload it afterward to see changes."
-            if _app_is_running() else
-            "App not running — safe to edit."
-        ),
     }
 
 
@@ -149,7 +154,7 @@ def get_comic(comic_id: int) -> dict:
         c = lib.get_comic_by_id(comic_id)
         if c is None:
             return {"error": f"No comic with id {comic_id}"}
-        return _full(c)
+        return {**_full(c), "tags": lib.get_tags_for_comic(comic_id)}
 
 
 @mcp.tool()
@@ -331,6 +336,141 @@ def set_tags_for_comic(comic_id: int, tags: list[str]) -> dict:
                 "tags": lib.get_tags_for_comic(comic_id)}
 
 
+def _same_path(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _match_tags(lib: Library, names: list[str]) -> tuple[list[str], dict]:
+    """Existing spellings of these tags, and suggestions for the unknown ones."""
+    known = {t.lower(): t for t in lib.get_all_tags()}
+    found, unknown = [], {}
+    for name in names:
+        name = " ".join(name.split())
+        if name.lower() in known:
+            found.append(known[name.lower()])
+        elif name:
+            near = difflib.get_close_matches(name.lower(), known, n=3, cutoff=0.6)
+            unknown[name] = [known[n] for n in near]
+    return found, unknown
+
+
+@mcp.tool()
+def find_comics(
+    text: str = "", tags: list[str] | None = None, without_tags: list[str] | None = None,
+    status: str = "", untagged: bool = False, limit: int = 25, skip: int = 0,
+) -> dict:
+    """Find comics. text matches title, series, author, file name or tag.
+    tags: only comics that have ALL of these. without_tags: leave out comics
+    with ANY of these. status: 'unread', 'in_progress', 'read' or 'favorite'.
+    untagged: only comics without tags. Returns the total and up to `limit`
+    comics with id, title, status and tags; use `skip` for the next ones."""
+    if status not in ("", "unread", "in_progress", "read", "favorite"):
+        return {"error": "status must be 'unread', 'in_progress', 'read' or 'favorite'"}
+    with _lib() as lib:
+        want, unknown = _match_tags(lib, tags or [])
+        avoid, unknown_not = _match_tags(lib, without_tags or [])
+        if unknown or unknown_not:
+            return {"error": "These tags do not exist.", "did_you_mean": {**unknown, **unknown_not}}
+        comics = lib.search_library(text)[1] if text.strip() else lib.get_all_comics()
+        for tag in want:
+            ids = {c.id for c in lib.get_comics_with_tag(tag)}
+            comics = [c for c in comics if c.id in ids]
+        for tag in avoid:
+            ids = {c.id for c in lib.get_comics_with_tag(tag)}
+            comics = [c for c in comics if c.id not in ids]
+        if status == "favorite":
+            comics = [c for c in comics if c.favorite]
+        elif status:
+            comics = [c for c in comics if c.read_status == status]
+        if untagged:
+            tagged = lib.get_tagged_comic_ids()
+            comics = [c for c in comics if c.id not in tagged]
+        skip, limit = max(0, skip), max(1, min(limit, 100))
+        page = comics[skip:skip + limit]
+        return {
+            "total": len(comics),
+            "comics": [
+                {"id": c.id, "title": _title(c), "status": c.read_status,
+                 "folder": Path(c.file_path).parent.name, "tags": lib.get_tags_for_comic(c.id)}
+                for c in page
+            ],
+        }
+
+
+@mcp.tool()
+def count_tags() -> dict[str, int]:
+    """Every tag in the library with the number of comics that have it."""
+    with _lib() as lib:
+        return dict(lib.get_tag_counts())
+
+
+@mcp.tool()
+def add_tags(comic_ids: list[int], tags: list[str], allow_new: bool = False) -> dict:
+    """Add tags to one or more comics and keep the tags they have. Tags that do
+    not exist yet are refused, with suggestions, unless allow_new is true."""
+    with _lib() as lib:
+        missing = [i for i in comic_ids if lib.get_comic_by_id(i) is None]
+        if missing:
+            return {"error": f"No comic with id {missing}. Nothing was changed."}
+        found, unknown = _match_tags(lib, tags)
+        if unknown and not allow_new:
+            return {"error": "These tags do not exist yet. Nothing was changed.",
+                    "did_you_mean": unknown}
+        lib.add_tags_to_comics(comic_ids, [*found, *unknown])
+        return {"ok": True, "tags": {str(i): lib.get_tags_for_comic(i) for i in comic_ids}}
+
+
+@mcp.tool()
+def add_tags_by_file(files: dict[str, list[str]]) -> dict:
+    """Add tags to comics given by their full file path, for example
+    {"C:/Comics/Title.cbz": ["Horror"]}. New tags are created. Files that are
+    not in the library are listed under not_in_library and left alone."""
+    changed, missing = 0, []
+    with _lib() as lib:
+        by_path = {_same_path(c.file_path): c.id for c in lib.get_all_comics()}
+        for file, tags in files.items():
+            comic_id = by_path.get(_same_path(file))
+            if comic_id is None:
+                missing.append(file)
+                continue
+            have = {t.lower() for t in lib.get_tags_for_comic(comic_id)}
+            new = [t for t in tags if t.strip() and t.strip().lower() not in have]
+            if new:
+                lib.add_tags_to_comics([comic_id], new)
+                changed += 1
+    return {"ok": True, "comics_changed": changed, "not_in_library": missing}
+
+
+@mcp.tool()
+def remove_tags(comic_ids: list[int], tags: list[str]) -> dict:
+    """Take tags off one or more comics. Their other tags stay."""
+    with _lib() as lib:
+        missing = [i for i in comic_ids if lib.get_comic_by_id(i) is None]
+        if missing:
+            return {"error": f"No comic with id {missing}. Nothing was changed."}
+        lib.remove_tags_from_comics(comic_ids, tags)
+        return {"ok": True, "tags": {str(i): lib.get_tags_for_comic(i) for i in comic_ids}}
+
+
+@mcp.tool()
+def add_comics_to_shelf(comic_ids: list[int], shelf_name: str) -> dict:
+    """Put comics on a shelf by its name. Makes the shelf if there is none."""
+    name = " ".join(shelf_name.split())
+    if not name:
+        return {"error": "shelf_name is empty"}
+    with _lib() as lib:
+        missing = [i for i in comic_ids if lib.get_comic_by_id(i) is None]
+        if missing:
+            return {"error": f"No comic with id {missing}. Nothing was changed."}
+        shelf = next((s for s in lib.get_shelves()
+                      if s.kind == "manual" and s.name.lower() == name.lower()), None)
+        shelf_id = shelf.id if shelf else lib.create_shelf(name)
+        for comic_id in comic_ids:
+            lib.add_comic_to_shelf(comic_id, shelf_id)
+        return {"ok": True, "shelf": shelf.name if shelf else name, "new_shelf": shelf is None,
+                "comics_on_shelf": len(lib.get_comics_in_shelf(shelf_id))}
+
+
 # --------------------------------------------------------------------------- #
 # Bookmarks                                                                    #
 # --------------------------------------------------------------------------- #
@@ -452,5 +592,19 @@ def get_comic_page(
     return Image(data=_to_jpeg(raw, max_width), format="jpeg")
 
 
+_SIMPLE = {
+    "find_comics", "get_comic", "count_tags", "add_tags", "remove_tags",
+    "list_shelves", "add_comics_to_shelf", "set_read_status",
+}
+
+
+def _keep_simple_tools() -> None:
+    for tool in list(mcp._tool_manager.list_tools()):
+        if tool.name not in _SIMPLE:
+            mcp._tool_manager._tools.pop(tool.name)
+
+
 if __name__ == "__main__":
+    if "--simple" in sys.argv:
+        _keep_simple_tools()
     mcp.run()

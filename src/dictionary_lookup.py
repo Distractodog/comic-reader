@@ -6,6 +6,7 @@ import re
 import shutil
 import sqlite3
 import sys
+from app_info import writable_location
 from pathlib import Path
 
 from PyQt6.QtCore import QStandardPaths
@@ -18,7 +19,7 @@ def _resource_path(relative: str) -> Path:
 
 def dictionary_path() -> Path:
     base = Path(
-        QStandardPaths.writableLocation(
+        writable_location(
             QStandardPaths.StandardLocation.AppDataLocation
         )
     )

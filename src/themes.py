@@ -1,8 +1,11 @@
 """Light and dark palettes and the shared app-level stylesheet generator."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtGui import QColor, QFont, QPalette
 from PyQt6.QtWidgets import QMenu
 
 LIGHT: dict = {
@@ -10,7 +13,8 @@ LIGHT: dict = {
     "sidebar_bg":       "#b89898",  # sidebar — distinctly darker rose-grey
     "header_bg":        "#b89898",  # header bar — matches sidebar (unified chrome)
     "border":           "#a88080",
-    "accent":           "#7a2020",
+    "accent":           "#8f1d1d",
+    "accent_dark":      "#8f1d1d",
     "text":             "#2a1818",
     "text_secondary":   "#6a4040",
     "tile_bg":          "#faf4f4",
@@ -36,34 +40,52 @@ LIGHT: dict = {
 }
 
 DARK: dict = {
-    "app_bg":           "#0d0d0d",  # content area — near black
-    "sidebar_bg":       "#000000",  # sidebar — pure black chrome
-    "header_bg":        "#000000",  # header bar — matches sidebar
-    "border":           "#2a2a2a",  # neutral dark hairline
-    "accent":           "#e01b1b",  # vivid red
-    "text":             "#f0f0f0",  # near white
-    "text_secondary":   "#9a9a9a",  # neutral grey
-    "tile_bg":          "#0d0d0d",
-    "cover_bg":         "#161616",  # neutral dark behind covers
-    "hover_overlay":    (255, 255, 255, 22),  # subtle white glow on hover
-    "progress_track":   "#2a2a2a",  # neutral track
-    "progress_fill":    "#e01b1b",  # red fill
-    "placeholder_fg":   "#555555",
-    "hover_bg":         "#1c1c1c",
-    "btn_color":        "#b0b0b0",  # neutral rail glyphs
-    "btn_hover_bg":     "#1c1c1c",
+    "app_bg":           "#000000",
+    "sidebar_bg":       "#000000",
+    "header_bg":        "#000000",
+    "border":           "#333333",
+    "accent":           "#c10606",
+    "accent_dark":      "#8b0000",  # the rail item you are on
+    "text":             "#ffffff",
+    "text_secondary":   "#999999",
+    "tile_bg":          "#000000",
+    "cover_bg":         "#1a1a1a",
+    "hover_overlay":    (255, 255, 255, 22),
+    "progress_track":   "#6b6b6b",
+    "progress_fill":    "#c10606",
+    "placeholder_fg":   "#777777",
+    "hover_bg":         "#3d3d3d",
+    "btn_color":        "#ffffff",
+    "btn_hover_bg":     "#3d3d3d",
     "btn_hover_color":  "#ffffff",
-    "btn_pressed":      "#e01b1b",
-    "btn_disabled":     "#3a3a3a",
-    "logo_bg":          "#c00000",
+    "btn_pressed":      "#c10606",
+    "btn_disabled":     "#5c5c5c",
+    "logo_bg":          "#c10606",
     "logo_color":       "#ffffff",
     "reader_bar_bg":    "#000000",
     "scrollbar_bg":     "#000000",
-    "scrollbar_handle": "#3a3a3a",
-    "scrollbar_hover":  "#5a5a5a",
-    "input_bg":         "#141414",
-    "selection_bg":     "#e01b1b",
+    "scrollbar_handle": "#5a5a5a",
+    "scrollbar_hover":  "#8a8a8a",
+    "input_bg":         "#2b2b2b",
+    "selection_bg":     "#c10606",
 }
+
+# The app's own font, best match first: Windows, then Mac, then Linux.
+UI_FONTS = ["Segoe UI", "Helvetica Neue", "Noto Sans", "Arial"]
+
+
+def ui_font(px: int = 14, weight=QFont.Weight.Normal) -> QFont:
+    font = QFont()
+    font.setFamilies(UI_FONTS)
+    font.setPixelSize(px)
+    font.setWeight(weight)
+    return font
+
+
+def _picture(name: str) -> str:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+    return f"url('{(base / 'assets' / name).as_posix()}')"
+
 
 _active: dict = DARK
 
@@ -74,16 +96,22 @@ def set_active(c: dict) -> None:
     _active = c
 
 
+def active() -> dict:
+    """The palette in use."""
+    return _active
+
+
 def _menu_stylesheet(c: dict) -> str:
     return (
         f"QMenu {{ background-color: {c['input_bg']}; color: {c['text']};"
         f" border: 1px solid {c['border']}; padding: 6px 0; }}"
-        f"QMenu::item {{ padding: 7px 30px 7px 24px; border: none;"
+        f"QMenu::item {{ padding: 8px 32px 8px 30px; border: none;"
         f" background-color: transparent; }}"
         f"QMenu::item:selected {{ background-color: {c['hover_bg']}; color: {c['text']}; }}"
         f"QMenu::item:disabled {{ color: {c['text_secondary']}; }}"
         f"QMenu::separator {{ height: 1px; background: {c['border']}; margin: 6px 12px; }}"
-        f"QMenu::indicator {{ width: 14px; height: 14px; left: 6px; }}"
+        f"QMenu::indicator {{ width: 14px; height: 14px; left: 9px; }}"
+        f"QMenu::indicator:checked {{ image: {_picture('ui-check.png')}; }}"
         f"QMenu::right-arrow {{ width: 8px; height: 8px; padding-right: 8px; }}"
     )
 
@@ -135,41 +163,50 @@ class OpaqueMenu(QMenu):
 
 def app_stylesheet(c: dict) -> str:
     return (
-        f"QMainWindow, QWidget {{ background-color: {c['app_bg']}; color: {c['text']};"
-        f" font-family: 'Libre Baskerville'; }}"
+        f"QMainWindow, QWidget {{ background-color: {c['app_bg']}; color: {c['text']}; }}"
         f"QMenuBar {{ background: {c['header_bg']}; color: {c['text']};"
         f" border-bottom: 1px solid {c['border']}; }}"
         f"QMenuBar::item {{ background: transparent; padding: 4px 10px; }}"
         f"QMenuBar::item:selected {{ background: {c['hover_bg']}; color: {c['text']}; }}"
         f"QMenu {{ background: {c['input_bg']}; color: {c['text']};"
         f" border: 1px solid {c['border']}; padding: 6px 0; }}"
-        f"QMenu::item {{ padding: 7px 30px 7px 24px; border: none; }}"
+        f"QMenu::item {{ padding: 8px 32px 8px 30px; border: none; }}"
         f"QMenu::item:selected {{ background: {c['hover_bg']}; color: {c['text']}; }}"
         f"QMenu::item:disabled {{ color: {c['text_secondary']}; }}"
         f"QMenu::separator {{ height: 1px; background: {c['border']}; margin: 6px 12px; }}"
-        f"QMenu::indicator {{ width: 14px; height: 14px; left: 6px; }}"
+        f"QMenu::indicator {{ width: 14px; height: 14px; left: 9px; }}"
+        f"QMenu::indicator:checked {{ image: {_picture('ui-check.png')}; }}"
         f"QMenu::right-arrow {{ width: 8px; height: 8px; padding-right: 8px; }}"
         f"QStatusBar {{ background: {c['sidebar_bg']}; color: {c['text_secondary']};"
         f" border-top: 1px solid {c['border']}; }}"
-        f"QScrollBar:vertical {{ background: {c['scrollbar_bg']}; width: 5px; border: none; margin: 0; }}"
+        f"QScrollBar:vertical {{ background: {c['scrollbar_bg']}; width: 10px; border: none; margin: 0; }}"
         f"QScrollBar::handle:vertical {{ background: {c['scrollbar_handle']};"
-        f" border-radius: 2px; min-height: 30px; }}"
+        f" border-radius: 0; min-height: 40px; margin: 0 2px; }}"
         f"QScrollBar::handle:vertical:hover {{ background: {c['scrollbar_hover']}; }}"
         f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}"
         f"QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: none; }}"
         f"QToolTip {{ background: {c['app_bg']}; color: {c['text']};"
         f" border: 1px solid {c['border']}; padding: 4px 6px; }}"
-        f"QPushButton {{ background: {c['sidebar_bg']}; color: {c['text']}; border: 1px solid {c['border']};"
-        f" border-radius: 4px; padding: 6px 14px; }}"
+        f"QPushButton {{ background: {c['input_bg']}; color: {c['text']}; border: 1px solid {c['border']};"
+        f" border-radius: 2px; padding: 7px 16px; }}"
         f"QPushButton:hover {{ background: {c['hover_bg']}; color: {c['text']};"
         f" border-color: {c['text_secondary']}; }}"
         f"QPushButton:pressed {{ background: {c['border']}; }}"
         f"QLineEdit {{ background: {c['input_bg']}; color: {c['text']}; border: 1px solid {c['border']};"
-        f" border-radius: 4px; padding: 4px 8px; selection-background-color: {c['selection_bg']}; }}"
+        f" border-radius: 2px; padding: 5px 8px; selection-background-color: {c['selection_bg']}; }}"
         f"QLineEdit:focus {{ border-color: {c['accent']}; }}"
         f"QComboBox {{ background: {c['input_bg']}; color: {c['text']}; border: 1px solid {c['border']};"
         f" border-radius: 4px; padding: 4px 8px; }}"
-        f"QComboBox::drop-down {{ border: none; width: 20px; }}"
+        f"QComboBox::drop-down {{ border: none; width: 26px; }}"
+        f"QComboBox::down-arrow {{ image: {_picture('ui-down.png')}; width: 12px; height: 12px; }}"
+        f"QSpinBox::up-button, QSpinBox::down-button {{ border: none; width: 22px; background: transparent; }}"
+        f"QSpinBox::up-arrow {{ image: {_picture('ui-up.png')}; width: 10px; height: 10px; }}"
+        f"QSpinBox::down-arrow {{ image: {_picture('ui-down.png')}; width: 10px; height: 10px; }}"
+        f"QCheckBox::indicator {{ width: 18px; height: 18px; border: 1px solid {c['text_secondary']};"
+        f" background: transparent; }}"
+        f"QCheckBox::indicator:hover {{ border-color: {c['text']}; }}"
+        f"QCheckBox::indicator:checked {{ background: {c['accent']}; border-color: {c['accent']};"
+        f" image: {_picture('ui-check.png')}; }}"
         f"QComboBox QAbstractItemView {{ background: {c['app_bg']}; color: {c['text']};"
         f" selection-background-color: {c['hover_bg']}; border: 1px solid {c['border']}; outline: none; }}"
         f"QProgressDialog QLabel {{ color: {c['text']}; }}"

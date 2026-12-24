@@ -23,6 +23,13 @@ SCANNABLE_EXTENSIONS = {
 }
 
 
+def _cloud_only(path: Path) -> bool:
+    """True for OneDrive files whose contents are not on this computer.
+    Reading one would download it, so the scan leaves them alone."""
+    flags = getattr(path.stat(), "st_file_attributes", 0)
+    return bool(flags & (0x400000 | 0x1000))  # RECALL_ON_DATA_ACCESS, OFFLINE
+
+
 def _probe(path: Path) -> tuple[int, dict, bytes | None]:
     """Inspect a file → (page/chapter count, metadata dict, cover bytes or None).
 
@@ -85,6 +92,15 @@ class LibraryScanner(QObject):
     def cancel(self) -> None:
         self._cancelled = True
 
+    @staticmethod
+    def _unchanged(comic, path: Path, size: int) -> bool:
+        """Known, complete and the same size: no need to open the file again."""
+        return bool(
+            comic.cover_path and Path(comic.cover_path).is_file()
+            and comic.page_count > 0 and comic.file_size == size
+            and path.suffix.lower() != ".epub"
+        )
+
     def run(self) -> None:
         result = ScanResult()
 
@@ -108,10 +124,23 @@ class LibraryScanner(QObject):
 
             self.progress.emit(i, total, path.name)
 
+            try:
+                if _cloud_only(path):
+                    result.errors.append((
+                        str(path),
+                        "Only in OneDrive. Right-click it in File Explorer, choose "
+                        "Always keep on this device, then scan again.",
+                    ))
+                    continue
+                size = path.stat().st_size
+            except OSError as e:
+                result.errors.append((str(path), str(e)))
+                continue
+
             if self._library.comic_exists(str(path)):
                 result.skipped += 1
                 existing = self._library.get_comic(str(path))
-                if existing:
+                if existing and not self._unchanged(existing, path, size):
                     try:
                         page_count, meta, cover_bytes = _probe(path)
                         meta = enrich_series_metadata(str(path), meta)

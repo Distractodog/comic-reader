@@ -1,5 +1,8 @@
 """Shared app branding — display name vs internal ids used for data paths."""
 
+import os
+from pathlib import Path
+
 # Shown in the window title, dock (when launched as .app), and menu bar.
 APP_DISPLAY_NAME = "Dokusha"
 
@@ -21,4 +24,18 @@ def app_settings():
     """
     from PyQt6.QtCore import QSettings
 
+    own = os.environ.get("DOKUSHA_DATA")
+    if own:
+        return QSettings(str(Path(own) / "settings.ini"), QSettings.Format.IniFormat)
     return QSettings(APP_ORGANIZATION, "ComicReader")
+
+
+def writable_location(kind) -> str:
+    """Qt's folder for this kind of data. DOKUSHA_DATA puts everything in one
+    folder of its own instead, so tests never touch the real library."""
+    from PyQt6.QtCore import QStandardPaths
+
+    own = os.environ.get("DOKUSHA_DATA")
+    if own:
+        return str(Path(own) / kind.name)
+    return QStandardPaths.writableLocation(kind)

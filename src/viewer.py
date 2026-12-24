@@ -5,8 +5,10 @@ from __future__ import annotations
 from enum import Enum
 
 from PyQt6.QtCore import Qt, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolTip, QWidget
+
+import themes
 
 CLICK_ZONE_FRACTION = 0.30  # left/right 30% = nav zones, middle 40% = dead zone
 _SLIDE_DURATION_MS = 120
@@ -400,7 +402,7 @@ class ComicViewer(QGraphicsView):
             self.scale(self._zoom_factor, self._zoom_factor)
 
 
-_BAR_TRACK = QColor("#2a2a2a")        # matches dark theme progress_track
+_BAR_TRACK = QColor(255, 255, 255, 110)
 _BAR_FILL = QColor("#ffffff")
 _BAR_HANDLE_HOVER = QColor("#ffffff") # bright handle on hover
 _BAR_BOOKMARK = QColor("#ffffff")
@@ -414,9 +416,9 @@ class SeekBar(QWidget):
     seeked = pyqtSignal(int)   # page index to jump to (on release/click)
     preview = pyqtSignal(int)  # page index under the handle while dragging
 
-    _GROOVE_H = 4    # height of the drawn groove
-    _HANDLE_D = 14   # diameter of the round handle
-    _WIDGET_H = 16   # total hit area height (fits the handle)
+    _GROOVE_H = 2    # height of the drawn groove
+    _HANDLE_D = 16   # diameter of the round handle
+    _WIDGET_H = 24   # total hit area height (fits the handle)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -565,8 +567,9 @@ class SeekBar(QWidget):
 
         # Round handle at the current position.
         hx = max(self._HANDLE_D / 2, min(w - self._HANDLE_D / 2, w * ratio))
-        painter.setBrush(_BAR_HANDLE_HOVER if self._hover else _BAR_FILL)
-        painter.drawEllipse(QPointF(hx, cy), self._HANDLE_D / 2, self._HANDLE_D / 2)
+        painter.setPen(QPen(_BAR_FILL, 2))
+        painter.setBrush(_BAR_HANDLE_HOVER if self._hover else QColor("#a00606"))
+        painter.drawEllipse(QPointF(hx, cy), self._HANDLE_D / 2 - 1, self._HANDLE_D / 2 - 1)
 
 
 # ---------------------------------------------------------------------------
@@ -644,7 +647,7 @@ class _FooterJumpButton(QPushButton):
         color = self._color if self.isEnabled() else self._disabled_color
         pen = QPen(
             color,
-            2,
+            1.5,
             Qt.PenStyle.SolidLine,
             Qt.PenCapStyle.RoundCap,
             Qt.PenJoinStyle.RoundJoin,
@@ -669,7 +672,7 @@ class ReaderFooter(QWidget):
 
     prev_comic_clicked = pyqtSignal()
     next_comic_clicked = pyqtSignal()
-    HEIGHT = 63
+    HEIGHT = 64
     # Floating cover thumbnails (drawn as overlays by the owner, above this bar).
     THUMB_W = 68
     THUMB_H = 95
@@ -730,18 +733,12 @@ class ReaderFooter(QWidget):
         self._next_btn.setEnabled(next)
 
     def apply_theme(self, c: dict) -> None:
-        bg = _hex_to_rgba(c.get("reader_bar_bg", "#000000"), 218)
-        border = _hex_to_rgba(c["border"], 190)
-        self.setStyleSheet(
-            f"#ReaderFooter {{ background: {bg};"
-            f" border-top: 2px solid {border}; }}"
-        )
-        label_style = f"background: transparent; color: {c['text']}; font-size: 15px;"
-        self._page_label.setStyleSheet(label_style)
-        self._total_label.setStyleSheet(label_style)
-        disabled = QColor(c["border"])
-        self._prev_btn.set_colors(QColor("#ffffff"), disabled)
-        self._next_btn.set_colors(QColor("#ffffff"), disabled)
+        self.setStyleSheet("#ReaderFooter { background: rgba(160, 6, 6, 245); border: none; }")
+        for label in (self._page_label, self._total_label):
+            label.setFont(themes.ui_font(15, QFont.Weight.Bold))
+            label.setStyleSheet("background: transparent; color: #ffffff;")
+        for btn in (self._prev_btn, self._next_btn):
+            btn.set_colors(QColor("#ffffff"), QColor(255, 255, 255, 90))
 
 
 # ---------------------------------------------------------------------------

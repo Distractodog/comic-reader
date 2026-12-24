@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from app_info import writable_location
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QStandardPaths
@@ -23,7 +24,7 @@ def _thumbnail_cache_base() -> Path:
     folder covers and bookshelf backgrounds survive restarts.
     """
     base = Path(
-        QStandardPaths.writableLocation(
+        writable_location(
             QStandardPaths.StandardLocation.AppDataLocation
         )
     )
@@ -33,7 +34,7 @@ def _thumbnail_cache_base() -> Path:
 def _legacy_thumbnail_cache_base() -> Path:
     """The old (purgeable) cache location covers used to live in."""
     base = Path(
-        QStandardPaths.writableLocation(
+        writable_location(
             QStandardPaths.StandardLocation.CacheLocation
         )
     )
