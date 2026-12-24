@@ -1304,6 +1304,7 @@ class MainWindow(QMainWindow):
         self._bookshelf.comics_delete_requested.connect(self._prepare_comics_for_deletion)
         self.viewer.page_forward.connect(self.next_page)
         self.viewer.page_back.connect(self.prev_page)
+        self.viewer.neighbour = self._neighbour
         self.viewer.center_clicked.connect(self._toggle_reading_chrome)
         self.viewer.right_clicked.connect(self._show_reading_chrome)
         self._webtoon_viewer.right_clicked.connect(self._show_reading_chrome)
@@ -2808,6 +2809,27 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Could not load page:\n{e}")
         self._sync_page_position()
+
+    def _neighbour(self, step: int) -> QPixmap | None:
+        """The page beside this one, if it is decoded, for a swipe that pulls it in."""
+        if self._ebook_mode or not self._reader:
+            return None
+        now, before = self._current_page, self._before
+        try:
+            self._current_page = now + self._shown if step > 0 else now - 1
+            if step < 0 and self._spread_mode and now:
+                self._current_page, self._before = self._spread_start(now - 1), now
+            if not 0 <= self._current_page < self._reader.page_count() or not self._pages_ready():
+                return None
+            images = [self._cache.get(page) for page in self._pages_wanted()]
+        finally:
+            self._current_page, self._before = now, before
+        if any(image is None for image in images):
+            return None
+        if len(images) == 2:
+            return make_spread_pixmap_from_images(
+                *images, self._is_manga, prefs.get_bool(prefs.STACK_PAGES), self._page_ground())
+        return QPixmap.fromImage(images[0])
 
     def _sync_page_position(self) -> None:
         page_count = self._reader.page_count()

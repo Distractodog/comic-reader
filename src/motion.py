@@ -27,6 +27,15 @@ def unfold() -> QEasingCurve:
 
 WHEEL_MS = 232
 WHEEL_SHARE = 0.2       # of the page height, for one notch
+PULL_SHARE = 0.1        # of the page height: how far a touchpad pulls the page past its end
+PULL_SOFT = 220         # px of the fingers
+PULL_REST_MS = 90       # without a movement the page springs back
+PULL_BACK_MS = 225
+SWIPE_FAST = 1700       # px/s when the fingers are lifted: the next page, however short the way
+SWIPE_REST_MS = 150
+SWIPE_NEXT_MS = 450
+SWIPE_BACK_MS = 560
+NOTCH_REST = 0.15       # s between two pages turned by the mouse wheel
 KEY_MS = 500            # in-out cubic
 KEY_SHARE = 1 / 3       # of the hidden part of the page
 

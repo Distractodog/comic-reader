@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
+import math
 import time
 
 from PyQt6.QtCore import Qt, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QThread, QTimer, QVariantAnimation, pyqtSignal
@@ -14,6 +15,7 @@ import themes
 from preloader import decode
 import motion
 from smooth_scroll import SmoothWheelScroller
+from touchpad import PAUSE, PX, Swipe
 
 BACK_ZONE, FORWARD_ZONE = 0.18, 0.26    # of the width; a click between them shows the bars
 
@@ -104,7 +106,7 @@ class WheelTurns:
         self._last = now
         x, y = angle.x(), angle.y()
         if self.is_notch(angle):
-            if now - self._turned < 0.025:
+            if now - self._turned < motion.NOTCH_REST:
                 return 0
             self._turned = now
             return 1 if y < 0 else -1
@@ -122,6 +124,100 @@ class WheelTurns:
     @classmethod
     def is_notch(cls, angle: QPoint) -> bool:
         return angle.x() == 0 and angle.y() != 0 and angle.y() % cls.NOTCH == 0
+
+
+class PullAside(QWidget):
+    """The page and the one beside it, going with two fingers on a touchpad."""
+
+    def __init__(self, view: "ComicViewer"):
+        super().__init__(view.viewport())
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.hide()
+        self._view = view
+        self.fingers = Swipe()
+        self.active = False         # pulled, or on its way to rest
+        self._settling = False
+        self._x = 0.0
+        self._step = 0              # the page that comes in at the end: 1, -1 or none
+        self._page = QPixmap()
+        self._beside: dict[int, QPixmap] = {}
+        self._rest = QTimer(self, singleShot=True, interval=motion.SWIPE_REST_MS)
+        self._rest.timeout.connect(self._settle)
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._move_to)
+        self._anim.finished.connect(self.finish)
+
+    def swipe(self, units: int) -> None:
+        now = time.monotonic()
+        fresh = now - self.fingers.last > PAUSE
+        way = self.fingers.turn(now, units)
+        if fresh:
+            self.finish()
+            self._page = self._view.viewport().grab()
+            self._beside = {}
+            self._x, self.active = 0.0, True
+            self.setGeometry(self._view.viewport().rect())
+            self.show()
+            self.raise_()
+        if self._settling or not self.active:
+            return                  # one page for a swipe
+        if self.fingers.held:
+            w = self.width()
+            self._move_to(max(-w, min(w, self._x + way)))
+            self._rest.start()
+        else:
+            self._settle()
+
+    def _toward(self) -> int:
+        """The page at the side that shows: with the fingers to the left the next one."""
+        step = 1 if self._x < 0 else -1
+        return -step if self._view._rtl else step
+
+    def _settle(self) -> None:
+        self._rest.stop()
+        self._settling = True
+        speed = 0.0 if self.fingers.held else self.fingers.speed
+        self._step = 0
+        if self._x and (abs(self._x) > self.width() / 2 or (abs(speed) > motion.SWIPE_FAST and speed * self._x > 0)):
+            self._step = self._toward()
+        there = self._step and self._beside.get(self._step) is not None
+        self._anim.setStartValue(self._x)
+        self._anim.setEndValue(math.copysign(self.width(), self._x) if there else 0.0)
+        self._anim.setDuration(motion.SWIPE_NEXT_MS if there else motion.SWIPE_BACK_MS)
+        self._anim.start()
+
+    def _move_to(self, x) -> None:
+        self._x = x or 0.0
+        step = self._toward()
+        if self._x and step not in self._beside:
+            page = self._view.neighbour(step) if self._view.neighbour else None
+            self._beside[step] = None if page is None else self._view.page_frame(page)
+        self.update()
+
+    def finish(self) -> None:
+        """At rest: the real page takes over."""
+        step, was = self._step, self.active
+        self.drop()
+        if was and step:
+            self._view.turn_at_once(step)
+
+    def drop(self) -> None:
+        self._rest.stop()
+        self.active = self._settling = False
+        self._step = 0
+        self._anim.stop()
+        self.hide()
+        self._page, self._beside = QPixmap(), {}
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self._view.backgroundBrush())
+        painter.drawPixmap(QPointF(self._x, 0), self._page)
+        beside = self._beside.get(self._toward()) if self._x else None
+        if beside is not None:
+            painter.drawPixmap(QPointF(self._x + (self.width() if self._x < 0 else -self.width()), 0), beside)
 
 
 class ComicViewer(QGraphicsView):
@@ -177,6 +273,10 @@ class ComicViewer(QGraphicsView):
         self._turns = WheelTurns()
         self._glide = SmoothWheelScroller(self)
         self.viewport().removeEventFilter(self._glide)      # wheelEvent decides when it may scroll
+        self._glide.shift = lambda px: self._pixmap_item.setPos(0, px)
+        self.neighbour = None       # callable(step) -> the page before or after this one, or None
+        self._sideways = False      # the way of the present swipe
+        self._aside = PullAside(self)
         self._zooming = False
         self._zoom_anim = QVariantAnimation(self)
         self._zoom_anim.setDuration(250)
@@ -256,6 +356,7 @@ class ComicViewer(QGraphicsView):
         self._anim_group.stop()
         self._overlay.hide()
         self._overlay_new.hide()
+        self._aside.drop()
 
         # Pages turned in quick succession follow each other without the slide.
         quick, self._shown_at = time.monotonic() - self._shown_at < 0.25, time.monotonic()
@@ -503,24 +604,57 @@ class ComicViewer(QGraphicsView):
         self._land_at_end = at_end
         (self.page_forward if step > 0 else self.page_back).emit()
 
+    def turn_at_once(self, step: int) -> None:
+        """The page is already seen: no slide."""
+        self._shown_at = time.monotonic()
+        self.turn(step)
+
     def _wheel(self, event) -> None:
         """Mouse wheel, or a Windows touchpad: scrolls the page and stops at its end.
-        Only a page that is shown whole is turned."""
+        A page that is shown whole is turned by a notch, or pulled aside with two fingers."""
         angle = event.angleDelta()
-        if abs(angle.y()) >= abs(angle.x()) and self.verticalScrollBar().maximum() > 0:
-            self._glide.wheel(angle.y())
+        fingers = self._glide.is_swipe(angle)
+        if fingers:
+            now = time.monotonic()
+            if now - self._glide.fingers.last > PAUSE and now - self._aside.fingers.last > PAUSE:
+                self._sideways = abs(angle.x()) > abs(angle.y())
+            if self._sideways and self.horizontalScrollBar().maximum() == 0:
+                self._aside.swipe(angle.x())
+                self._glide.fingers.last = now      # the same swipe, for is_swipe
+                return
+        elif self._aside.active:
+            self._aside.finish()
+        bars = self.verticalScrollBar(), self.horizontalScrollBar()
+        if fingers and self._sideways:
+            bars[1].setValue(round(bars[1].value() - angle.x() * PX))
+            self._glide.fingers.last = now
+        elif bars[0].maximum() > 0 and abs(angle.y()) >= abs(angle.x()):
+            self._glide.turned(angle)
             self._turns.hold()
-            return
-        bar = self.horizontalScrollBar()
-        if abs(angle.x()) > abs(angle.y()) and bar.maximum() > 0:
-            bar.setValue(round(bar.value() - angle.x()))
-            self._turns.hold()
-            return
-        turn = self._turns.turn(angle)
-        if turn:
-            if self._rtl and abs(angle.x()) > abs(angle.y()):
-                turn = -turn
-            self.turn(turn)
+        elif fingers:
+            self._glide.fingers.last = now          # up and down a whole page does nothing
+        else:
+            turn = self._turns.turn(angle)
+            if turn:
+                self.turn(turn)
+
+    def page_frame(self, pixmap: QPixmap | None) -> QPixmap:
+        """How a page will look in the window, for the one pulled in from the side."""
+        view, dpr = self.viewport().size(), self.devicePixelRatioF()
+        frame = QPixmap(round(view.width() * dpr), round(view.height() * dpr))
+        frame.setDevicePixelRatio(dpr)
+        frame.fill(self.backgroundBrush().color())
+        if pixmap is not None and not pixmap.isNull():
+            by_w = min(1.0, view.width() / pixmap.width())
+            by_h = min(1.0, view.height() / pixmap.height())
+            part = {FitMode.FIT_WIDTH: by_w, FitMode.FIT_HEIGHT: by_h}.get(self._base_fit, min(by_w, by_h))
+            w, h = pixmap.width() * part, pixmap.height() * part
+            painter = QPainter(frame)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(QRectF((view.width() - w) / 2, max(0.0, (view.height() - h) / 2), w, h),
+                               pixmap, QRectF(pixmap.rect()))
+            painter.end()
+        return frame
 
     def wheelEvent(self, event):
         if not self._has_image:
