@@ -777,8 +777,8 @@ class SettingsView(QWidget):
         # Trackpad two-finger horizontal swipe → navigate sections.
         # Accumulate pixel delta; once it crosses the threshold, switch once and reset.
         if t == QEvent.Type.Wheel:
-            dx = event.pixelDelta().x()
-            dy = event.pixelDelta().y()
+            moved = event.angleDelta() if event.pixelDelta().isNull() else event.pixelDelta()
+            dx, dy = moved.x(), moved.y()
             if abs(dx) > abs(dy):
                 self._swipe_reset.start()
                 self._swipe_dx += dx

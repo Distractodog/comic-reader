@@ -49,6 +49,7 @@ from PyQt6.QtWidgets import (
 
 from dictionary_dialog import DictionaryDialog
 from epub_book import EpubBook
+from viewer import WheelTurns
 
 # Reading page colours (a calm "paper" look, independent of the dark chrome, so
 # the book's own black text stays readable regardless of app theme).
@@ -120,6 +121,7 @@ class _PageCanvas(QWidget):
         self._swipe_x = 0
         self._swipe_y = 0
         self._swipe_fired = False
+        self._wheel_turns = WheelTurns()
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
@@ -340,6 +342,12 @@ class _PageCanvas(QWidget):
         # horizontal gesture, fire exactly one page once it crosses the
         # threshold, and ignore inertia/momentum so a flick turns a single page.
         # Vertical scrolling does nothing (the book is paged, not scrolled).
+        if event.pixelDelta().isNull():     # Windows: a wheel or touchpad without phases
+            turn = self._wheel_turns.turn(event.angleDelta())
+            if turn:
+                self.page_swiped.emit(turn)
+            event.accept()
+            return
         phase = event.phase()
         px = event.pixelDelta().x()
         py = event.pixelDelta().y()

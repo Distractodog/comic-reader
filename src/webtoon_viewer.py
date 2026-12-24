@@ -199,9 +199,9 @@ class WebtoonViewer(QScrollArea):
                         # single-page reader's dead zone.
                         self.center_clicked.emit()
                     else:
-                        # Left/right edges advance the scroll by a fraction of a
-                        # screen (there's no page-flip in continuous scroll).
-                        self._scroll_by_fraction(_EDGE_SCROLL_FRACTION)
+                        # The edges scroll by part of a screen: left up, right down.
+                        back = x < w * CLICK_ZONE_FRACTION
+                        self._scroll_by_fraction(-_EDGE_SCROLL_FRACTION if back else _EDGE_SCROLL_FRACTION)
         return super().eventFilter(obj, event)
 
     # ----- Public API -----
