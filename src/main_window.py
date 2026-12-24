@@ -1241,12 +1241,10 @@ class MainWindow(QMainWindow):
         self.title_bar_height = 0
         self._title_bar = None
         if title_bar.WANTED:
-            title_bar.prepare(self)
             self._title_bar = bar = title_bar.TitleBar(self)
             bar.back_clicked.connect(self._on_title_back)
             bar.fullscreen_clicked.connect(self._toggle_window_fullscreen)
             whole = QWidget()
-            whole.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
             column = QVBoxLayout(whole)
             column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(0)
@@ -1344,6 +1342,8 @@ class MainWindow(QMainWindow):
             self._start_like_cover()
         self._sidebar.set_fullscreen(False)
         self._sync_title_bar()
+        if self._title_bar is not None:
+            title_bar.prepare(self)
         self._restore_window_state()
 
         if prefs.get_bool(prefs.SIDEBAR_EXPANDED):
@@ -3447,6 +3447,12 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geom)
             if self.isFullScreen():     # closed while reading; the library opens in a window
                 self.setWindowState(self.windowState() & ~Qt.WindowState.WindowFullScreen)
+            place = self._settings.value("window_place")
+            if place and any(s.availableGeometry().contains(place.center()) for s in QApplication.screens()):
+                state = self.windowState()
+                self.setWindowState(Qt.WindowState.WindowNoState)
+                self.setGeometry(place)
+                self.setWindowState(state)
         if self.isMaximized() or self.isFullScreen():
             return
         # The title bar must be on a screen: a display may be gone since last time.
@@ -3461,6 +3467,12 @@ class MainWindow(QMainWindow):
         self.move(free.topLeft())       # sizes follow the scale of the screen the window is on
         self.resize(w, h)
         self.move(free.x() + (free.width() - w) // 2, free.y() + (free.height() - h) // 2)
+
+    if title_bar.WANTED:
+        def nativeEvent(self, kind, message):
+            bar = getattr(self, "_title_bar", None)
+            answer = None if bar is None else bar.native(message)
+            return (False, 0) if answer is None else (True, answer)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -3506,6 +3518,8 @@ class MainWindow(QMainWindow):
         if self._ebook is not None:
             self._settings.setValue("ebook_font_pt", self._ebook_viewer.font_pt())
         self._settings.setValue("geometry", self.saveGeometry())
+        if self._title_bar is not None and self._title_bar.place:
+            self._settings.setValue("window_place", self._title_bar.place)
         if self._reader:
             self._reader.close()
         if self._ebook:

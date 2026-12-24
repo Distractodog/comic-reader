@@ -44,8 +44,6 @@ class OverlayScrollBar(QWidget):
         self._bar.valueChanged.connect(self._moved)
         self._bar.rangeChanged.connect(self._fit)
         area.installEventFilter(self)
-        area.viewport().installEventFilter(self)
-        area.viewport().setMouseTracking(True)
         self._fit()
 
     def _timer(self, ms: int, call) -> QTimer:
@@ -63,7 +61,8 @@ class OverlayScrollBar(QWidget):
     def wake(self) -> None:
         """The pointer or the page moved: show the line at once."""
         self._fade.stop()
-        self._set_shown(1.0)
+        if self._shown < 1:
+            self._set_shown(1.0)
         self._hide_timer.start()
 
     def _moved(self, *_) -> None:
@@ -96,9 +95,16 @@ class OverlayScrollBar(QWidget):
         kind = event.type()
         if kind == QEvent.Type.Resize and obj is self._area:
             self._fit()
-        elif kind == QEvent.Type.MouseMove:
-            self.wake()
+        elif kind == QEvent.Type.MouseMove and self.isVisible():
+            if self._area.rect().contains(self._area.mapFromGlobal(event.globalPosition().toPoint())):
+                self.wake()
         return False
+
+    def showEvent(self, event):
+        # The covers lie over the area and keep the moves for themselves, so
+        # the window is asked: it sees them all.
+        if self.window().windowHandle() is not None:
+            self.window().windowHandle().installEventFilter(self)
 
     def enterEvent(self, event):
         self.wake()
