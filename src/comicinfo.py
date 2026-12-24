@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from archive_handler import archive_suffix
+from long_paths import on_disk
 
 
 def _parse_xml(data: bytes) -> dict:
@@ -60,6 +61,7 @@ def parse_comicinfo(file_path: str) -> dict | None:
     Returns a dict of metadata fields (any of: title, series, series_number,
     author, publisher, year) or None if not found or format doesn't support it.
     """
+    file_path = on_disk(file_path)
     p = Path(file_path)
     if p.is_dir():
         return None

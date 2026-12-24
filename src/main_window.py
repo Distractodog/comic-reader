@@ -518,6 +518,7 @@ from keybindings import ACTIONS, KeybindingDialog, KeybindingManager
 from library import Library, ReadingSettings, Shelf
 from translating import can_translate
 from library_scanner import SCANNABLE_EXTENSIONS, LibraryScanner
+from long_paths import on_disk
 from preloader import PageCache, PagePreloader
 from settings_view import SettingsView
 from stats_dialog import StatsDialog
@@ -2243,7 +2244,7 @@ class MainWindow(QMainWindow):
     def load_file(
         self, path: str, start_at_top: bool = False, target_page: int | None = None
     ):
-        if not Path(path).exists():
+        if not Path(on_disk(path)).exists():
             QMessageBox.warning(
                 self,
                 "File Unavailable",

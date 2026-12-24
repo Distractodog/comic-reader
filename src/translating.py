@@ -27,6 +27,7 @@ import themes
 from archive_handler import open_comic
 from library import Library, _default_db_path, natural_key
 from library_scanner import _cloud_only, _probe, _write_cover
+from long_paths import on_disk, shown
 
 TASK = "MangaDrop"
 READY_TO_COPY = {".cbz", ".zip"}
@@ -214,7 +215,7 @@ class Translator(QObject):
             self.jobs.append(job)
             sent += 1
 
-            def work(source=source, target=inbox / name):
+            def work(source=Path(on_disk(source)), target=inbox / name):
                 if _cloud_only(source):
                     raise ValueError("This comic is only in OneDrive, not on this computer.")
                 inbox.mkdir(parents=True, exist_ok=True)
@@ -305,7 +306,7 @@ class Translator(QObject):
         found = {}
 
         def work():
-            folder = source.parent
+            folder = Path(on_disk(source.parent, always=True))
             target = _free(folder, source.stem + SUFFIX)
             part = folder / f".adding-{target.name}"
             try:
@@ -315,7 +316,7 @@ class Translator(QObject):
                 if part.exists() and not output.exists():
                     shutil.move(str(part), str(output))
                 raise
-            found["target"], found["probe"] = target, _probe(target)
+            found["target"], found["probe"] = Path(shown(target)), _probe(target)
             found["partial"] = copies[-1].exists()
             self._tidy(*copies)
 
@@ -331,7 +332,7 @@ class Translator(QObject):
                         "publisher": old.publisher, "year": old.year,
                         "series": old.series, "series_number": old.series_number}
             new = self._library.add_comic(
-                str(target), page_count=pages, file_size=target.stat().st_size,
+                str(target), page_count=pages, file_size=Path(on_disk(target)).stat().st_size,
                 source_folder=old.source_folder if old else str(target.parent), **meta)
             thumb = _write_cover(target, new, cover)
             if thumb:
@@ -410,9 +411,9 @@ class Translator(QObject):
     def drop_original(self, job: dict) -> str | None:
         """Put the original in the Recycle Bin. Returns what went wrong, if anything."""
         source = Path(job["source"])
-        if not Path(job["file"]).is_file():
+        if not Path(on_disk(job["file"])).is_file():
             return "The English version is no longer there, so I kept the original."
-        if source.exists() and not QFile.moveToTrash(str(source))[0]:
+        if Path(on_disk(source)).exists() and not QFile.moveToTrash(str(source))[0]:
             return "The original could not be moved to the Recycle Bin. It may be open in another program."
         self._library.remove_comic(job["comic"])
         self.forget(job)

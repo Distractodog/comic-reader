@@ -11,6 +11,7 @@ from archive_handler import open_comic
 from comicinfo import parse_comicinfo
 from epub_book import EpubBook, is_text_epub
 from library import Library, ReadingSettings, enrich_series_metadata
+from long_paths import on_disk, shown
 from thumbnails import (
     generate_thumbnail,
     generate_thumbnail_from_bytes,
@@ -26,7 +27,7 @@ SCANNABLE_EXTENSIONS = {
 def _cloud_only(path: Path) -> bool:
     """True for OneDrive files whose contents are not on this computer.
     Reading one would download it, so the scan leaves them alone."""
-    flags = getattr(path.stat(), "st_file_attributes", 0)
+    flags = getattr(Path(on_disk(path)).stat(), "st_file_attributes", 0)
     return bool(flags & (0x400000 | 0x1000))  # RECALL_ON_DATA_ACCESS, OFFLINE
 
 
@@ -106,13 +107,13 @@ class LibraryScanner(QObject):
 
         if self._paths is not None:
             comic_paths = [
-                p.resolve()
+                Path(shown(p.resolve()))
                 for p in self._paths
-                if p.is_file() and p.suffix.lower() in SCANNABLE_EXTENSIONS
+                if Path(on_disk(p)).is_file() and p.suffix.lower() in SCANNABLE_EXTENSIONS
             ]
         else:
             comic_paths = [
-                p for p in self._folder.rglob("*")
+                Path(shown(p)) for p in Path(on_disk(self._folder, always=True)).rglob("*")
                 if p.is_file() and p.suffix.lower() in SCANNABLE_EXTENSIONS
             ]
         total = len(comic_paths)
@@ -132,7 +133,7 @@ class LibraryScanner(QObject):
                         "Always keep on this device, then scan again.",
                     ))
                     continue
-                size = path.stat().st_size
+                size = Path(on_disk(path)).stat().st_size
             except OSError as e:
                 result.errors.append((str(path), str(e)))
                 continue
@@ -167,7 +168,7 @@ class LibraryScanner(QObject):
             try:
                 page_count, meta, cover_bytes = _probe(path)
                 meta = enrich_series_metadata(str(path), meta)
-                file_size = path.stat().st_size
+                file_size = Path(on_disk(path)).stat().st_size
                 source_folder = (
                     str(path.parent)
                     if self._paths is not None

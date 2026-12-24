@@ -10,6 +10,8 @@ import threading
 import zipfile
 import zlib
 
+from . import tidy
+
 PICTURES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.jxl', '.tif', '.tiff')
 ONLINE_ONLY = 0x1000 | 0x40000 | 0x400000      # OneDrive files not on this computer: opening one would download it
 
@@ -95,12 +97,13 @@ class Pages:
         if turn != self.turn:
             return
         try:
-            stat = path.stat()
+            real = tidy.long(path)
+            stat = real.stat()
             stamp = f'{stat.st_size} {stat.st_mtime_ns}'
         except OSError:
             stamp = None
         if stamp and self.known.get(str(path), [None])[0] != stamp:
-            self.known[str(path)] = [stamp, count(path), credits(path)]
+            self.known[str(path)] = [stamp, count(real), credits(real)]
         if turn == self.turn:
             self.left -= 1
 

@@ -23,6 +23,8 @@ import pymupdf as fitz
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage
 
+from long_paths import on_disk, shown
+
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tiff", ".tif"}
 
 
@@ -81,8 +83,8 @@ def _resolve_rar_extractor() -> tuple[str, str]:
 
 def _run_on_archive(cmd: list[str], archive: str) -> subprocess.CompletedProcess:
     """Run an unpacker. Windows' tar cannot open an archive with, say, a Japanese
-    file name, so it gets the contents of such a file instead of the name."""
-    if sys.platform == "win32" and "-f" in cmd and not archive.isascii():
+    file name or a very long path, so it gets the contents of such a file instead of the name."""
+    if sys.platform == "win32" and "-f" in cmd and not (archive.isascii() and archive == shown(archive)):
         cmd = ["-" if part == archive else part for part in cmd]
         with open(archive, "rb") as f:
             return subprocess.run(cmd, stdin=f, capture_output=True, creationflags=_NO_WINDOW)
@@ -479,6 +481,7 @@ class ImageFolderReader(_ArchiveReader):
 
 def archive_suffix(path: str) -> str:
     """The file's real kind, as a suffix: many .cbr files are zips with another name."""
+    path = on_disk(path)
     suffix = Path(path).suffix.lower()
     if suffix in (".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z"):
         with open(path, "rb") as f:
@@ -491,6 +494,7 @@ def archive_suffix(path: str) -> str:
 
 def open_comic(path: str) -> ComicReader:
     """Factory: pick the right reader for a given file/folder path."""
+    path = on_disk(path)
     p = Path(path)
 
     if p.is_dir():

@@ -36,7 +36,7 @@ def is_text_epub(path: str) -> bool:
     documents). Novels are almost all XHTML text with at most a cover image.
     """
     try:
-        with zipfile.ZipFile(path, "r") as z:
+        with zipfile.ZipFile(on_disk(path), "r") as z:
             names = z.namelist()
     except Exception:
         return False
@@ -50,7 +50,7 @@ class EpubBook:
 
     def __init__(self, path: str):
         self.path = path
-        self._zip = zipfile.ZipFile(path, "r")
+        self._zip = zipfile.ZipFile(on_disk(path), "r")
         self.title: str | None = None
         self.author: str | None = None
         self._opf_dir = ""

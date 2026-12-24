@@ -78,6 +78,7 @@ import themes
 from tags_view import ChipFlow, TagDialog, TagsPage
 from helper_client import Helper
 from translating import TranslateBar, TranslationsPage, Translator, can_translate
+from long_paths import on_disk
 from smooth_scroll import SmoothWheelScroller
 
 
@@ -4198,7 +4199,7 @@ class BookshelfView(QWidget):
         comic = self._library.get_comic_by_id(comic_id)
         if comic is None:
             return
-        if not Path(comic.file_path).exists():
+        if not Path(on_disk(comic.file_path)).exists():
             QMessageBox.warning(
                 self, "Set Cover",
                 "This comic's file is no longer on your computer:\n"
@@ -4420,7 +4421,7 @@ class BookshelfView(QWidget):
             return 0
 
         comic = self._library.get_comic_by_id(comic_id)
-        if comic is None or not Path(comic.file_path).exists():
+        if comic is None or not Path(on_disk(comic.file_path)).exists():
             return 0
 
         try:
@@ -4441,7 +4442,7 @@ class BookshelfView(QWidget):
         from archive_handler import render_page_qimage
 
         comic = self._library.get_comic_by_id(comic_id)
-        if comic is None or not Path(comic.file_path).exists():
+        if comic is None or not Path(on_disk(comic.file_path)).exists():
             return None
         return render_page_qimage(comic.file_path, page, min_long_side)
 

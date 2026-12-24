@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from long_paths import on_disk, shown
+
 
 @dataclass
 class Folder:
@@ -300,6 +302,7 @@ def compute_content_signature(file_path: str) -> str:
 
     chunk = 64 * 1024
     h = hashlib.sha256()
+    file_path = on_disk(file_path)
     size = Path(file_path).stat().st_size
     h.update(str(size).encode("ascii"))
     with open(file_path, "rb") as f:
@@ -1072,14 +1075,14 @@ class Library:
         lost: dict[Path, list] = {}
         for r in rows:
             path = Path(r["file_path"])
-            if not path.exists() and path.parent.is_dir():
+            if not Path(on_disk(path)).exists() and Path(on_disk(path.parent)).is_dir():
                 lost.setdefault(path.parent, []).append(r)
         moved = 0
         for folder, gone in lost.items():
             new: dict[int, list[Path]] = {}
-            for p in folder.iterdir():
-                if p.is_file() and os.path.normcase(str(p)) not in known:
-                    new.setdefault(p.stat().st_size, []).append(p)
+            for p in Path(on_disk(folder, always=True)).iterdir():
+                if p.is_file() and os.path.normcase(shown(p)) not in known:
+                    new.setdefault(p.stat().st_size, []).append(Path(shown(p)))
             for r in gone:
                 same = [p for p in new.get(r["file_size"], ())
                         if p.suffix.lower() == Path(r["file_path"]).suffix.lower()]
