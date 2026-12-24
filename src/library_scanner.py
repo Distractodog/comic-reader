@@ -76,14 +76,17 @@ class CoverMender(QThread):
     def __init__(self, library: Library, parent=None):
         super().__init__(parent)
         self._library = library
+        self.everything = False     # also covers that are there, except chosen ones
 
     def run(self) -> None:
+        everything, self.everything = self.everything, False
         shown_at, made = time.monotonic(), 0
         for comic in self._library.get_all_comics():
             if self.isInterruptionRequested():
                 return
             if comic.cover_path and Path(comic.cover_path).is_file():
-                continue
+                if not everything or comic.cover_override:
+                    continue
             path = Path(comic.file_path)
             try:
                 if not Path(on_disk(path)).exists() or _cloud_only(path):

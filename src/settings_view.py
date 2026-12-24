@@ -361,9 +361,8 @@ class LibraryPanel(_SettingsPanel):
         self._full(self._btn("Rescan all library folders", "rescan_all"))
 
         self._divider()
-        self._subheading("Thumbnails")
-        self._full(self._btn("Regenerate thumbnail cache", "regen_thumbs"))
-        self._full(self._btn("Clear thumbnail cache", "clear_thumbs"))
+        self._subheading("Covers")
+        self._full(self._btn("Make all covers again", "regen_thumbs"))
 
         self._divider()
         self._subheading("Import / export")

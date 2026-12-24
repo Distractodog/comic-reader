@@ -10,6 +10,7 @@ from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolTip, QWidget
 
 import themes
+from preloader import decode
 from smooth_scroll import SmoothWheelScroller
 
 CLICK_ZONE_FRACTION = 0.30  # left/right 30% = nav zones, middle 40% = dead zone
@@ -31,15 +32,6 @@ class FitMode(Enum):
 class ReadingMode(Enum):
     SINGLE = "single"
     WEBTOON = "webtoon"
-
-
-def make_spread_pixmap(page1_bytes: bytes, page2_bytes: bytes, rtl: bool = False) -> QPixmap:
-    """Compose two pages side by side into a single pixmap."""
-    pix1 = QPixmap()
-    pix1.loadFromData(page1_bytes)
-    pix2 = QPixmap()
-    pix2.loadFromData(page2_bytes)
-    return _compose_spread(pix1, pix2, rtl)
 
 
 def make_spread_pixmap_from_images(
@@ -161,6 +153,7 @@ class ComicViewer(QGraphicsView):
         self._swipe_y = 0
         self._swipe_fired = False
         self._base_fit = FitMode.FIT_PAGE   # what zooming started from, and goes back to
+        self._shown_at = 0.0
         self._land_at_end = False           # going back with the wheel shows the end of the page
         self._press: QPointF | None = None
         self._dragging = False
@@ -235,7 +228,9 @@ class ComicViewer(QGraphicsView):
         self._overlay.hide()
         self._overlay_new.hide()
 
-        should_animate = direction != 0 and self._has_image and self._animate
+        # Pages turned in quick succession follow each other without the slide.
+        quick, self._shown_at = time.monotonic() - self._shown_at < 0.25, time.monotonic()
+        should_animate = direction != 0 and self._has_image and self._animate and not quick
         old_slide = (
             self._slide_pixmap(self._pixmap_item.pixmap()) if should_animate else None
         )
@@ -249,7 +244,8 @@ class ComicViewer(QGraphicsView):
         self._apply_display_pixmap()
         self._apply_fit()
         bar = self.verticalScrollBar()
-        bar.setValue(bar.maximum() if self._land_at_end else bar.minimum())
+        bar.setValue(bar.maximum() if self._land_at_end and direction <= 0 else bar.minimum())
+        self._land_at_end = False
 
         if old_slide is not None:
             self._run_slide(old_slide, self._slide_pixmap(self._pixmap_item.pixmap()), direction)
@@ -442,7 +438,6 @@ class ComicViewer(QGraphicsView):
     def _turn(self, step: int, at_end: bool = False) -> None:
         self._land_at_end = at_end
         (self.page_forward if step > 0 else self.page_back).emit()
-        self._land_at_end = False
 
     def _wheel(self, event) -> None:
         """Mouse wheel, or a Windows touchpad: scroll the page first, then turn it."""
@@ -578,8 +573,6 @@ class SeekBar(QWidget):
         self._ratio: float = 0.0
         self._drag_ratio: float | None = None
         self._page_count: int = 0
-        self._total_pages: int = 0
-        self._spread_mode: bool = False
         self._hover: bool = False
         self._bookmarks: list[tuple[int, str | None]] = []  # (page_index, label)
         self._notes: list[tuple[int, str]] = []              # (page_index, body)
@@ -593,11 +586,6 @@ class SeekBar(QWidget):
     def set_page_count(self, n: int):
         self._page_count = n
         self.update()
-
-    def set_display_mode(self, *, spread: bool = False, total_pages: int = 0) -> None:
-        """How pages map to bar units (spread mode counts two-page spreads)."""
-        self._spread_mode = spread
-        self._total_pages = total_pages
 
     def set_progress(self, ratio: float):
         self._ratio = max(0.0, min(1.0, ratio))
@@ -622,15 +610,8 @@ class SeekBar(QWidget):
         return min(self._page_count - 1, int(ratio * self._page_count))
 
     def _tick_x(self, page_idx: int) -> int:
-        """X position of a bookmark/note tick.
-
-        Bookmarks and notes store real page indices, but in spread mode the
-        bar's own length (`_page_count`) counts two-page spreads — using it as
-        the denominator would push ticks to roughly double their position. Map
-        against the real page total instead (it equals `_page_count` in single
-        mode, so this is correct in both modes).
-        """
-        total = self._total_pages if self._total_pages > 0 else self._page_count
+        """X position of a bookmark/note tick."""
+        total = self._page_count
         if total <= 0:
             return 0
         return int(self.width() * page_idx / total)
@@ -936,8 +917,7 @@ class _ThumbLoader(QThread):
                 return
             try:
                 data = self._reader.get_page_bytes(i)
-                img = QImage()
-                img.loadFromData(data)
+                img = decode(data)
                 if not img.isNull():
                     scaled = img.scaled(
                         round(_THUMB_W * self._dpr), round(_THUMB_H * self._dpr),

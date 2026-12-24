@@ -8,6 +8,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
 
+from preloader import decode
 from smooth_scroll import SmoothWheelScroller
 from viewer import CLICK_ZONE_FRACTION  # center band = same as single-page reader
 
@@ -92,8 +93,7 @@ class _PageLoader(QThread):
                 return
             try:
                 data = self._reader.get_page_bytes(idx)
-                img = QImage()
-                img.loadFromData(data)
+                img = decode(data)
                 if not img.isNull():
                     scaled = _to_width(img, self._display_w, self._dpr)
                     self.image_ready.emit(self._gen, idx, img, scaled)

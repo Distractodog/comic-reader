@@ -551,8 +551,8 @@ class Library:
         new_base = cover_store_base()
         if not old_base or old_base == new_base:
             return
-        old_prefix = old_base.rstrip("/") + "/"
-        new_prefix = new_base.rstrip("/") + "/"
+        old_prefix = old_base.rstrip(os.sep) + os.sep
+        new_prefix = new_base.rstrip(os.sep) + os.sep
         tail_start = len(old_prefix) + 1  # SQLite substr() is 1-indexed
         with self.transaction() as cur:
             for table in ("comics", "folder_covers"):

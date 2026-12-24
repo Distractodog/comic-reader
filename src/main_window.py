@@ -64,7 +64,7 @@ from PyQt6.QtWidgets import (
 # Minimum time the loading screen stays up. Fast opens are held to this so the
 # screen reads as a deliberate transition (and the reader finishes preparing
 # underneath) instead of an unrecognizable flicker.
-_MIN_LOADING_SCREEN_S = 0.7
+_LOADING_SCREEN_AFTER_MS = 200     # most comics are open before this
 
 
 def _hex_to_rgba(hex_color: str, alpha: int) -> str:
@@ -88,11 +88,13 @@ class _LoadingOverlay(QWidget):
         self._spin = QTimer(self)
         self._spin.setInterval(16)
         self._spin.timeout.connect(self._tick)
+        self._wait = QTimer(self, singleShot=True)
+        self._wait.timeout.connect(self._show_now)
         # Fade-out used when the real page is ready underneath.
         self._fx = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self._fx)
         self._fade = QPropertyAnimation(self._fx, b"opacity", self)
-        self._fade.setDuration(220)
+        self._fade.setDuration(120)
         self._fade.setStartValue(1.0)
         self._fade.setEndValue(0.0)
         self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -117,6 +119,12 @@ class _LoadingOverlay(QWidget):
         self._scaled = themes.fit_pixmap(self._source, self.width(), self.height(), self)
 
     def start(self, cover_path: str | None):
+        """Show the loading screen, unless the comic is open in a moment."""
+        self._cover_path = cover_path
+        self._wait.start(_LOADING_SCREEN_AFTER_MS)
+
+    def _show_now(self):
+        cover_path = self._cover_path
         self._fade.stop()
         self._fx.setOpacity(1.0)
         self._source = None
@@ -137,11 +145,13 @@ class _LoadingOverlay(QWidget):
 
     def finish(self):
         """Fade out to reveal the loaded page underneath."""
+        self._wait.stop()
         if self.isVisible():
             self._fade.start()
 
     def stop(self):
         """Hide immediately (open failed or was superseded)."""
+        self._wait.stop()
         self._fade.stop()
         self._spin.stop()
         self.hide()
@@ -169,6 +179,12 @@ class _LoadingOverlay(QWidget):
         cx, cy = self.width() // 2, self.height() // 2
         # 100°-long arc; start angle advances each tick (Qt angles are 1/16°).
         p.drawArc(cx - r, cy - r, 2 * r, 2 * r, int(-self._angle * 16), 100 * 16)
+
+
+def _group_start(page: int, count: int) -> int:
+    """Where to open with two pages: a finished comic is kept as its last page,
+    which may be the second one of a pair."""
+    return ((page - 1) // 2) * 2 + 1 if page > 0 and page == count - 1 else page
 
 
 class _ComicOpenWorker(QThread):
@@ -204,14 +220,16 @@ class _ComicOpenWorker(QThread):
                 # Mirror _finish_open_comic's resume logic so the indices match.
                 start = self._start_page if 0 < self._start_page < count else 0
                 if self._spread:
-                    start = (start // 2) * 2
-                pages = (start, start + 1) if self._spread else (start,)
+                    start = _group_start(start, count)
+                pages = (start, start + 1) if self._spread and start else (start,)
                 for i in pages:
                     if 0 <= i < count:
-                        img = QImage()
-                        img.loadFromData(reader.get_page_bytes(i))
+                        img = decode(reader.get_page_bytes(i))
                         if not img.isNull():
                             images[i] = img
+                # Very tall pages are a strip, meant to be scrolled.
+                sizes = [page_size(reader.get_page_bytes(i)) for i in {count // 2, count * 3 // 4}]
+                reader.is_strip = all(s.height() > 2.5 * s.width() > 0 for s in sizes)
             except Exception:
                 pass  # cache misses fall back to the normal decode path
         self.done.emit(self._gen, reader, images, "")
@@ -519,7 +537,7 @@ from library import Library, ReadingSettings, Shelf
 from translating import can_translate
 from library_scanner import SCANNABLE_EXTENSIONS, CoverMender, LibraryScanner
 from long_paths import on_disk
-from preloader import PageCache, PagePreloader
+from preloader import decode, page_size, PageCache, PagePreloader
 from settings_view import SettingsView
 from stats_dialog import StatsDialog
 from viewer import (
@@ -529,7 +547,6 @@ from viewer import (
     ReaderFooter,
     ReadingMode,
     ThumbnailStrip,
-    make_spread_pixmap,
     make_spread_pixmap_from_images,
 )
 from webtoon_viewer import WebtoonViewer
@@ -1013,6 +1030,10 @@ class MainWindow(QMainWindow):
 
         # Reading-mode state (spread is session-only; webtoon + manga persist per-comic)
         self._spread_mode: bool = True
+        self._shown = 1             # how many pages are on screen
+        self._before: int | None = None
+        self._late = QTimer(self, interval=8)   # shows a page as soon as it is decoded
+        self._late.timeout.connect(self._show_late)
         self._webtoon_mode: bool = False
         self._is_manga: bool = False
         # 100 / 80 / 60 / 50 / 40 / 30 — persisted globally so it survives restart.
@@ -1073,9 +1094,6 @@ class MainWindow(QMainWindow):
         self._opening_path: str | None = None
         self._opening_start_at_top: bool = False
         self._opening_target_page: int | None = None
-        self._open_started: float = 0.0
-        self._open_min_elapsed = False
-        self._open_page_ready = False
 
         self._reader_footer = ReaderFooter()
         self._reader_footer.setVisible(False)
@@ -1956,13 +1974,8 @@ class MainWindow(QMainWindow):
             return
         if not self._reader:
             return
-        page_count = self._reader.page_count()
         if self._spread_mode:
-            self._current_page = (self._current_page // 2) * 2
-            self._seek_bar.set_page_count(max(1, (page_count + 1) // 2))
-        else:
-            self._seek_bar.set_page_count(page_count)
-        self._sync_seek_bar_display()
+            self._current_page = self._spread_start(self._current_page)
         self._show_current_page(direction=0)
         self._persist_reading_settings()
 
@@ -1983,17 +1996,25 @@ class MainWindow(QMainWindow):
             bookmarked=self._reader is not None and self._current_page_is_bookmarked(),
             fit=fit, pages=pages, manga=self._is_manga)
 
+    def _not_strips(self) -> set[str]:
+        kept = self._settings.value("not_strips") or []
+        return set([kept] if isinstance(kept, str) else kept)
+
     def _toggle_webtoon(self) -> None:
         if not self._reader:
             return
         self._webtoon_mode = not self._webtoon_mode
+        if getattr(self._reader, "is_strip", False):    # remember that pages were wanted
+            kept = self._not_strips() - {self._reader.file_path}
+            if not self._webtoon_mode:
+                kept.add(self._reader.file_path)
+            self._settings.setValue("not_strips", sorted(kept))
         if self._webtoon_mode:
             self._thumb_strip_enabled = False
             self._thumb_strip.setVisible(False)
             self._spread_mode = False
             self._stop_preloader()
             self._seek_bar.set_page_count(self._reader.page_count())
-            self._sync_seek_bar_display()
             self._webtoon_viewer.set_width_fraction(self._webtoon_width_pct / 100)
             self._webtoon_viewer.load_comic(self._reader, self._current_page)
             self._stack.setCurrentIndex(2)
@@ -2004,12 +2025,7 @@ class MainWindow(QMainWindow):
             )
             self._preloader.set_center(self._current_page)
             self._preloader.start()
-            self._seek_bar.set_page_count(
-                max(1, (self._reader.page_count() + 1) // 2)
-                if self._spread_mode
-                else self._reader.page_count()
-            )
-            self._sync_seek_bar_display()
+            self._seek_bar.set_page_count(self._reader.page_count())
             self._stack.setCurrentIndex(1)
             self._show_current_page(direction=0)
         self._persist_reading_settings()
@@ -2066,14 +2082,6 @@ class MainWindow(QMainWindow):
             if b.page_index > self._current_page:
                 self.seek_to_page(b.page_index)
                 return
-
-    def _sync_seek_bar_display(self) -> None:
-        if not self._reader:
-            return
-        self._seek_bar.set_display_mode(
-            spread=self._spread_mode,
-            total_pages=self._reader.page_count(),
-        )
 
     def _reload_bookmarks(self) -> None:
         if self._current_comic_id is None:
@@ -2321,7 +2329,6 @@ class MainWindow(QMainWindow):
         self._opening_path = path
         self._opening_start_at_top = start_at_top
         self._opening_target_page = target_page
-        self._open_started = time.monotonic()
         self._loading_overlay.start(cover)
         worker = _ComicOpenWorker(self._open_gen, path, start_page, spread, webtoon, self)
         worker.done.connect(self._on_comic_opened)
@@ -2416,8 +2423,10 @@ class MainWindow(QMainWindow):
         self.viewer.set_click_nav(prefs.get_bool(prefs.CLICK_NAV))
         self.viewer.set_animate(prefs.get_bool(prefs.PAGE_ANIM))
 
+        if getattr(self._reader, "is_strip", False) and self._reader.file_path not in self._not_strips():
+            self._webtoon_mode, self._spread_mode = True, False
         if self._spread_mode:
-            self._current_page = (self._current_page // 2) * 2
+            self._current_page = _group_start(self._current_page, self._reader.page_count())
 
         self.viewer.set_rtl(self._is_manga)
 
@@ -2467,11 +2476,7 @@ class MainWindow(QMainWindow):
             )
             target_index = 2
         else:
-            if self._spread_mode:
-                self._seek_bar.set_page_count(max(1, (page_count + 1) // 2))
-            else:
-                self._seek_bar.set_page_count(page_count)
-            self._sync_seek_bar_display()
+            self._seek_bar.set_page_count(page_count)
             self._show_current_page()
             target_index = 1
 
@@ -2483,23 +2488,10 @@ class MainWindow(QMainWindow):
         self._chrome_hidden = True
         self._apply_reading_chrome()
 
-        # Reveal only when BOTH are true: the minimum hold time has passed AND
-        # the starting page is actually rendered. In single/spread mode the page
-        # was just shown synchronously above; in webtoon mode we wait for the
-        # viewer's start_page_rendered signal.
+        # A strip says when its first page is there; other pages are shown already.
         gen = self._open_gen
-        self._open_min_elapsed = False
-        self._open_page_ready = not self._webtoon_mode
-
-        elapsed = time.monotonic() - self._open_started
-        delay_ms = max(0, int((_MIN_LOADING_SCREEN_S - elapsed) * 1000))
-
-        def min_hold_done():
-            if gen == self._open_gen:
-                self._open_min_elapsed = True
-                self._maybe_reveal()
-
-        QTimer.singleShot(delay_ms, min_hold_done)
+        if not self._webtoon_mode:
+            self._loading_overlay.finish()
 
         # Failsafe: never leave the loading screen stuck (e.g. a webtoon page
         # that fails to decode) — force the reveal after 10s.
@@ -2510,12 +2502,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(10000, failsafe)
 
     def _on_webtoon_start_page_rendered(self) -> None:
-        self._open_page_ready = True
-        self._maybe_reveal()
-
-    def _maybe_reveal(self) -> None:
-        if self._open_min_elapsed and self._open_page_ready:
-            self._loading_overlay.finish()
+        self._loading_overlay.finish()
 
     def _load_ebook(self, path: str):
         """Open a text/novel EPUB in the dedicated ebook reader."""
@@ -2600,60 +2587,83 @@ class MainWindow(QMainWindow):
 
     # ----- Page navigation -----
 
+    def _is_wide(self, page: int) -> bool:
+        return self._cache.wide.get(page, False)
+
+    def _spread_start(self, page: int) -> int:
+        """First page of the pair *page* belongs to. The first page of a comic and
+        wide pages stand alone, and pairs start again after a wide page."""
+        if page <= 0 or self._is_wide(page):
+            return max(page, 0)
+        alone = page - 1
+        while alone > 0 and not self._is_wide(alone):
+            alone -= 1
+        return alone + 1 + ((page - alone - 1) // 2) * 2
+
+    def _pages_wanted(self) -> list[int]:
+        """The pages to show now, as far as their shapes are known."""
+        page, second = self._current_page, self._current_page + 1
+        if (self._spread_mode and page > 0 and second < self._reader.page_count()
+                and second != self._before and not self._is_wide(page) and not self._is_wide(second)):
+            return [page, second]
+        return [page]
+
     def _show_current_page(self, direction: int = 0):
         if not self._reader:
             return
+        self._late.stop()
+        self._shown = len(self._pages_wanted())
+        self._sync_page_position()
+        if self._preloader and self._preloader.isRunning() and not self._pages_ready():
+            # Not decoded yet: carry on, and show it the moment it is.
+            self._late_direction, self._late_since = direction, time.monotonic()
+            self._preloader.set_center(self._current_page)
+            self._late.start()
+            return
+        self._show_pages(direction)
+
+    def _pages_ready(self) -> bool:
+        return all(self._cache.ready(p) for p in self._pages_wanted())
+
+    def _show_late(self) -> None:
+        if not self._reader or self._stack.currentIndex() == 0:
+            self._late.stop()
+        elif self._pages_ready() or time.monotonic() - self._late_since > 3:
+            self._late.stop()
+            self._show_pages(self._late_direction)
+
+    def _show_pages(self, direction: int) -> None:
         try:
-            if self._spread_mode:
-                self._show_spread(direction)
+            images = []
+            for page in self._pages_wanted():
+                image = self._cache.get(page)
+                if image is None:
+                    image = decode(self._reader.get_page_bytes(page))
+                    if image.isNull():
+                        self._cache.broken.add(page)
+                    else:
+                        self._cache.put(page, image)
+                images.append(image)
+            if len(self._pages_wanted()) == 1:      # one of them turned out to be wide
+                images = images[:1]
+            self._shown = len(images)
+            self._before = None
+            if len(images) == 2:
+                pixmap = make_spread_pixmap_from_images(*images, self._is_manga)
             else:
-                self._show_single(direction)
+                pixmap = QPixmap.fromImage(images[0])
+            self.viewer.set_image_pixmap(pixmap, direction)
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Could not load page:\n{e}")
+        self._sync_page_position()
 
-    def _show_single(self, direction: int = 0):
+    def _sync_page_position(self) -> None:
         page_count = self._reader.page_count()
-        cached = self._cache.get(self._current_page)
-        if cached is not None:
-            from PyQt6.QtGui import QPixmap
-            self.viewer.set_image_pixmap(QPixmap.fromImage(cached), direction)
-        else:
-            data = self._reader.get_page_bytes(self._current_page)
-            self.viewer.set_image(data, direction)
         if page_count > 0:
-            self._seek_bar.set_progress((self._current_page + 1) / page_count)
+            self._seek_bar.set_progress((self._current_page + self._shown) / page_count)
         self._reader_footer.set_current(self._current_page + 1)
         if self._thumb_strip.isVisible():
             self._thumb_strip.set_current(self._current_page)
-
-    def _show_spread(self, direction: int = 0):
-        page_count = self._reader.page_count()
-        p1 = self._current_page
-        p2 = p1 + 1
-        has_p2 = p2 < page_count
-        img1 = self._cache.get(p1)
-        img2 = self._cache.get(p2) if has_p2 else None
-        if img1 is not None and (not has_p2 or img2 is not None):
-            # Both pages already decoded (open worker or preloader) — cheap path.
-            pixmap = make_spread_pixmap_from_images(img1, img2, self._is_manga)
-        else:
-            data1 = self._reader.get_page_bytes(p1)
-            data2 = self._reader.get_page_bytes(p2) if has_p2 else None
-            if data2 is not None:
-                pixmap = make_spread_pixmap(data1, data2, self._is_manga)
-            else:
-                pixmap = QPixmap()
-                pixmap.loadFromData(data1)
-        self.viewer.set_image_pixmap(pixmap, direction)
-        pair_count = (page_count + 1) // 2
-        pair_index = p1 // 2
-        if pair_count > 0:
-            self._seek_bar.set_progress((pair_index + 1) / pair_count)
-        # The left label shows the real first page of the spread, not the pair index.
-        self._reader_footer.set_current(p1 + 1)
-
-    def _last_spread_start(self, page_count: int) -> int:
-        return ((page_count - 1) // 2) * 2
 
     def _effective_progress_page(self) -> int:
         """Page index stored in the library (last spread counts as finished)."""
@@ -2663,7 +2673,7 @@ class MainWindow(QMainWindow):
         if page_count <= 0:
             return self._current_page
         limit = page_count - 1
-        if self._spread_mode and self._current_page >= self._last_spread_start(page_count):
+        if self._current_page + self._shown >= page_count:
             return limit
         return self._current_page
 
@@ -2688,13 +2698,12 @@ class MainWindow(QMainWindow):
         limit = page_count - 1
 
         if self._spread_mode:
-            last_spread = self._last_spread_start(page_count)
-            if self._current_page >= last_spread:
+            if self._current_page + self._shown >= page_count:
                 self._save_progress()
                 if not self._advance_to_next_comic():
                     self._open_neighbor_comic(forward=True)
                 return
-            self._current_page = min(self._current_page + 2, last_spread)
+            self._current_page += self._shown
             self._show_current_page(direction=1)
             self._advance_preloader()
             self._save_progress()
@@ -2730,11 +2739,12 @@ class MainWindow(QMainWindow):
             return
         if not self._reader:
             return
-        step = 2 if self._spread_mode else 1
         if self._current_page > 0:
-            self._current_page = max(self._current_page - step, 0)
+            before = self._current_page
+            self._current_page -= 1
             if self._spread_mode:
-                self._current_page = (self._current_page // 2) * 2
+                self._current_page = self._spread_start(before - 1)
+                self._before = before       # never the page just left again
             self._show_current_page(direction=-1)
             self._advance_preloader()
             self._save_progress()
@@ -2756,28 +2766,22 @@ class MainWindow(QMainWindow):
             return
         if self._reader:
             page_count = self._reader.page_count()
-            self._current_page = ((page_count - 1) // 2) * 2 if self._spread_mode else page_count - 1
+            self._current_page = (self._spread_start(page_count - 1) if self._spread_mode
+                                  else page_count - 1)
             self._show_current_page(direction=1)
             self._advance_preloader()
             self._save_progress()
 
     def _on_seek_bar(self, value: int) -> None:
-        """Handle a click/drag on the seek bar.
-
-        In spread mode the seek bar counts two-page spreads, so it reports a
-        spread-pair index — convert it back to the pair's first page index.
-        In single mode the value is already a real page index.
-        """
-        page = value * 2 if self._spread_mode else value
-        self.seek_to_page(page)
+        """Handle a click/drag on the seek bar."""
+        self.seek_to_page(value)
 
     def _on_seek_preview(self, value: int) -> None:
         """Live-update the footer's page number while dragging, without navigating.
 
-        Replaces the old page-number-on-the-handle tooltip. The seek bar reports
-        spread-pair indices in spread mode, so convert back to a real page.
+        Replaces the old page-number-on-the-handle tooltip.
         """
-        page = value * 2 if self._spread_mode else value
+        page = value
         self._reader_footer.set_current(page + 1)
         if self._thumb_strip.isVisible():
             self._thumb_strip.set_preview(page)
@@ -2845,7 +2849,7 @@ class MainWindow(QMainWindow):
             self._save_progress()
             return
         if self._spread_mode:
-            page = (page // 2) * 2  # snap to spread boundary
+            page = self._spread_start(min(page, self._reader.page_count() - 1))
         new_page = max(0, min(page, self._reader.page_count() - 1))
         direction = 1 if new_page > self._current_page else (-1 if new_page < self._current_page else 0)
         self._current_page = new_page
@@ -3082,7 +3086,6 @@ class MainWindow(QMainWindow):
             "add_files": self.add_files_to_library,
             "rescan_all": self.rescan_all_folders,
             "regen_thumbs": self._regenerate_thumbnails,
-            "clear_thumbs": self._clear_thumbnail_cache,
             "export": self.export_library,
             "import": self.import_library,
             "import_shelf": self.import_shelf,
@@ -3141,7 +3144,7 @@ class MainWindow(QMainWindow):
         if confirm != QMessageBox.StandardButton.Yes:
             return
         self._library.reset_library()
-        self._clear_thumbnail_cache(announce=False)
+        self._clear_thumbnail_cache()
         self._bookshelf.refresh()
         QMessageBox.information(
             self, "Reset Library",
@@ -3165,14 +3168,15 @@ class MainWindow(QMainWindow):
             self.export_shelf(shelf.id, shelf.name)
 
     def _regenerate_thumbnails(self) -> None:
-        """Clear the cache so covers are rebuilt on next display, then refresh."""
-        self._clear_thumbnail_cache(announce=False)
-        self._bookshelf.refresh()
+        """Make every cover again in the background. Chosen pictures stay."""
+        if not self._cover_mender.isRunning():
+            self._cover_mender.everything = True
+            self._cover_mender.start()
         QMessageBox.information(
-            self, "Thumbnails", "Thumbnail cache cleared. Covers will rebuild as you browse."
+            self, "Covers", "The covers are being made again. You can carry on meanwhile."
         )
 
-    def _clear_thumbnail_cache(self, announce: bool = True) -> None:
+    def _clear_thumbnail_cache(self) -> None:
         import shutil
         import thumbnails
         cache_dir = thumbnails.thumbnail_cache_dir()
@@ -3184,8 +3188,6 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Thumbnails", f"Could not clear cache:\n{exc}")
             return
         self._bookshelf.refresh()
-        if announce:
-            QMessageBox.information(self, "Thumbnails", "Thumbnail cache cleared.")
 
     def _go_home(self) -> None:
         """Sidebar Library button: leave settings if open, then go to root."""
