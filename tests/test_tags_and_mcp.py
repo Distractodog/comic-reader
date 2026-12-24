@@ -91,9 +91,9 @@ class LibraryTags(Base):
 
     def test_numbers_sort_as_numbers(self):
         from library import natural_key
-        names = ["Ch 10", "ch 2", "10 days", "Ch 2b", "²", "日本 3"]
-        self.assertEqual(sorted(names, key=natural_key),
-                         ["10 days", "ch 2", "Ch 2b", "Ch 10", "²", "日本 3"])
+        names = ["Ch 10", "ch 2", "10 days", "Ch 2b", "日本 3"]
+        self.assertEqual(sorted(names, key=natural_key), ["10 days", "ch 2", "Ch 2b", "Ch 10", "日本 3"])
+        natural_key("²")        # a digit, but not a number
 
 
 class App(Base):

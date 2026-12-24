@@ -1,9 +1,11 @@
 """The library shows the folders as they are on the disk. Run: python -m unittest discover tests"""
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import test_tags_and_mcp as base
 import library as library_module
+import names
 from library import Library, is_inside
 from main_window import MainWindow
 
@@ -74,13 +76,28 @@ class Tree(unittest.TestCase):
     def test_names_as_in_cover(self):
         for i in range(10):
             self.lib.add_comic(str(HOME / "Many" / f"abc-{i}_-_[x]_y.cbz"), page_count=1, file_size=1, source_folder=str(HOME))
-        self.lib.add_comic(str(HOME / "Many" / "other.cbz"), page_count=1, file_size=1, source_folder=str(HOME))
         self.shelf._show_comics(str(HOME / "Many"))
-        self.assertEqual(self.shown()[:2] + self.shown()[-1:], ["0 - [x] y", "1 - [x] y", "other"])
+        self.assertEqual(self.shown()[:2], ["0 - [x] y", "1 - [x] y"])
         library_module.smart_names = False
         self.addCleanup(setattr, library_module, "smart_names", True)
         self.shelf._show_comics(str(HOME / "Many"))
         self.assertEqual(self.shown()[0], "abc-0_-_[x]_y")
+
+    def test_the_beginning_that_all_comics_of_a_folder_share_is_left_out(self):
+        many = [f"ab-{n}" for n in range(100, 109)]
+        for stems, shown in (
+                (["ab-1", "ab-2", "ab-3"], ["ab-1", "ab-2", "ab-3"]),               # too few
+                (["[A (B)] x", "[A (B)] y", "[A (B)] z", "[A (B)] w"], ["x", "y", "z", "w"]),
+                (["[A (B)] x", "[A_(B)]_y", "[A (B)] z", "[A (B)] w"], ["(B)] x", "(B)] y", "(B)] z", "(B)] w"]),
+                (["[Aa] x", "[ab] y", "[Ac] z", "[Ad]_w"], ["a] x", "b] y", "c] z", "d] w"]),
+                (["Ab_cd x", "ab_ce y", "ab_cf z", "ab_cg"], ["cd x", "ce y", "cf z", "cg"]),
+                (["ab-1", "ab-2", "ab-3", "x"], ["ab-1", "ab-2", "ab-3", "x"]),
+                (many + ["x"], [m[3:] for m in many] + ["x"])):                    # nearly all; numbers stay whole
+            paths = [str(HOME / "Few" / f"{s}.cbz") for s in stems]
+            with mock.patch.object(names, "all_paths", lambda: paths):
+                names.forget()
+                self.assertEqual([names.clean(p) for p in paths], shown)
+        names.forget()
 
     def test_empty_shelves_are_not_shown_unless_just_made(self):
         new = self.lib.create_shelf("Aaa")

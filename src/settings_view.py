@@ -89,6 +89,7 @@ class _Panel(QWidget):
     def label(self, words: str) -> None:
         label = self._text(words, 15)
         label.setFixedHeight(22)
+        label.setContentsMargins(0, 0, 0, 2)    # the letters stand one pixel higher, as in Cover
         self.column.addWidget(label)
 
     def switch(self, words: str, key: str, about: str = "", then=None) -> Switch:
@@ -98,11 +99,12 @@ class _Panel(QWidget):
         control.toggled.connect(lambda on: self._store(key, on, then))
         self.column.addWidget(control)
         if about:
-            note = self._text(about, 14, 350, share=0.5)
+            note = self._text(about, 14, QFont.Weight.Light, share=0.5)
             note.setWordWrap(True)
             note.setMinimumHeight(20)
+            note.setContentsMargins(0, 0, 0, 2)
             self.column.addWidget(note)
-            self.column.addSpacing(28)
+            self.column.addSpacing(27)
         else:
             self.column.addSpacing(16)
         return control
@@ -331,7 +333,7 @@ class ShortcutsPanel(_Panel):
         title = self._text("Keyboard shortcuts", 24, QFont.Weight.Bold, share=0.6)
         title.setFixedHeight(32)
         self.column.addWidget(title)
-        self.column.addSpacing(19)
+        self.column.addSpacing(20)
         group = None
         for action, meta in ACTIONS.items():
             if group is not None and meta["group"] != group:
@@ -344,10 +346,11 @@ class ShortcutsPanel(_Panel):
             row.captured.connect(lambda keys, a=action: self.set_shortcut(a, keys))
             self.rows[action] = row
             self._add(row)
-        self.column.addSpacing(13)
+        self.column.addSpacing(20)
         reset = FlatButton("Reset all shortcuts", 132)
         reset.clicked.connect(self._reset_all)
         self.column.addWidget(reset)
+        self.column.addSpacing(14)
 
     def _add(self, row: _ShortcutRow) -> None:
         self._words += [row.words, row.prompt]

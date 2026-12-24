@@ -403,7 +403,7 @@ class KeyCaps(QWidget):
                     x += 22
                 name = self._NAMES.get(key, key)
                 low = name in ("Esc", "PgDn", "PgUp", "Home", "End", "Up", "Down", "Del", "Ins", "Tab")
-                width = {"Backspace": 80, "Space": 120}.get(name) or (42 if low or len(name) > 2 else 32)
+                width = {"Backspace": 80, "Space": 120, "Left": 32, "Right": 32}.get(name) or (42 if low or len(name) > 2 else 32)
                 if len(name) > 6 and name not in ("Backspace",):
                     width = 80
                 self._ways.append((f"key:{name}", QRect(x, 5 if low else 0, width, 22 if low else 32)))

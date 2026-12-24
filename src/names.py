@@ -1,25 +1,25 @@
 """Names and their order as in Cover with "Smart rename books and shelves" on.
 
-Two steps, found by comparing Cover's tiles with the files: an underscore becomes a
-space, and a first word that nearly all comics of a folder share is left out.
+Two steps, found by comparing Cover's tiles with the files: the letters that nearly all
+files of a folder begin with are left out, and an underscore becomes a space. The first
+step looks at the files as they are, so there "_" and " " are different letters, "A" and "a" are not.
 Folders keep their names.
 """
 
 from __future__ import annotations
 
+import math
+import os
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from functools import lru_cache
-from pathlib import Path
 
-SHARED = 0.9        # so many comics of a folder have the same first word
-FEWEST = 8          # comics in a folder; in smaller ones Cover was not seen
-
-_FIRST = re.compile(r"[^\s-]*[\s-]*")
+SHARED = 0.9        # so many files of a folder begin alike
+FEWEST = 4          # files in a folder; in smaller ones Cover leaves the names whole
 
 all_paths = None                    # callable() -> the paths of all comics, set by the library
-_shared: dict[str, str] | None = None       # folder -> the word that is left out
+_shared: dict[str, str] | None = None       # folder -> the beginning that is left out
 
 
 def forget() -> None:
@@ -32,11 +32,15 @@ def _plain(stem: str) -> str:
     return stem.replace("_", " ").strip()
 
 
-def shared_word(stems: list[str]) -> str:
+def shared_beginning(stems: list[str]) -> str:
+    """The longest beginning that enough of them have, in small letters. When it has more
+    than one word it ends after a whole one."""
     if len(stems) < FEWEST:
         return ""
-    word, times = Counter(_FIRST.match(_plain(s))[0] for s in stems).most_common(1)[0]
-    return word if times >= SHARED * len(stems) else ""
+    row, enough = sorted(s.lower() for s in stems), math.ceil(SHARED * len(stems))
+    same = max((os.path.commonprefix([row[i], row[i + enough - 1]]) for i in range(len(row) - enough + 1)), key=len)
+    end = max(same.rfind(sign) for sign in " _-") + 1
+    return same[:end] if end else same
 
 
 def clean(path: str) -> str:
@@ -45,10 +49,12 @@ def clean(path: str) -> str:
     if _shared is None:
         held = defaultdict(list)
         for other in all_paths() if all_paths else ():
-            held[str(Path(other).parent)].append(Path(other).stem)
-        _shared = {folder: word for folder, stems in held.items() if (word := shared_word(stems))}
-    name, word = _plain(Path(path).stem), _shared.get(str(Path(path).parent), "")
-    return name[len(word):] if word and len(name) > len(word) and _FIRST.match(name)[0] == word else name
+            folder, name = os.path.split(other)
+            held[folder].append(os.path.splitext(name)[0])
+        _shared = {folder: same for folder, stems in held.items() if (same := shared_beginning(stems))}
+    folder, name = os.path.split(path)
+    stem, same = os.path.splitext(name)[0], _shared.get(folder, "")
+    return (_plain(stem[len(same):]) if stem.lower().startswith(same) else "") or _plain(stem)
 
 
 @lru_cache(maxsize=20000)
