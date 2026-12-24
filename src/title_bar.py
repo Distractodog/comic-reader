@@ -95,6 +95,7 @@ class _TitleButton(QPushButton):
 class TitleBar(QWidget):
     back_clicked = pyqtSignal()
     fullscreen_clicked = pyqtSignal()
+    pressed = pyqtSignal()
 
     def __init__(self, window):
         super().__init__(window)
@@ -203,6 +204,8 @@ class TitleBar(QWidget):
             return 0
         if what == _NCHITTEST and self.isVisible():
             return self._hit(hwnd, msg)
+        if what == _NCLBUTTONDOWN:
+            self.pressed.emit()
         if what == _NCMOUSELEAVE:
             self._mark("", "")
         elif what == _NCRBUTTONUP and msg.wParam == _PARTS["bar"]:

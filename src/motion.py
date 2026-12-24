@@ -20,6 +20,11 @@ def settle() -> QEasingCurve:
     return bezier(0.1, 0.9, 0.2, 1.0)
 
 
+def unfold() -> QEasingCurve:
+    """Windows' own curve for a menu."""
+    return bezier(0.0, 0.0, 0.0, 1.0)
+
+
 WHEEL_MS = 232
 WHEEL_SHARE = 0.2       # of the page height, for one notch
 KEY_MS = 500            # in-out cubic
@@ -62,6 +67,7 @@ RAIL_FADE_OUT_MS = 190
 
 POINTER_HIDE_MS = 2700
 SCROLLBAR_HIDE_MS = 2100
+SCROLLBAR_LEFT_MS = 1200        # the line stays this long after the bar was wide
 SCROLLBAR_FADE_MS = 80
 SCROLLBAR_GROW_WAIT_MS = 410
 SCROLLBAR_GROW_MS = 100

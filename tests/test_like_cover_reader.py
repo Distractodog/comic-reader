@@ -35,6 +35,19 @@ class LikeCoverReader(like.Window):
         self.assertEqual(self.shelf._grid_widget.y(), 0)
         self.assertFalse(w._is_reading_view())
 
+    def test_leaving_a_comic_that_still_opens_shows_no_flash(self):
+        w, change = self.w, self.w._page_change
+        comic = self.enter()
+        base.spin(1.0)
+        w._open_comic_from_bookshelf(comic.file_path)
+        base.spin(0.25)
+        self.assertTrue(w._is_reading_view())
+        spots = [(x, y) for x in range(100, change.width(), 97) for y in range(60, change.height(), 61)]
+        look = lambda image: [image.pixelColor(*spot).getRgb() for spot in spots]
+        seen = look(change.grab().toImage())
+        w._back_to_library()
+        self.assertEqual((change._now[0], look(change._old.toImage())), ("old", seen))
+
     def test_the_bars_move_like_covers(self):
         w = self.w
         w._open_comic_from_bookshelf(self.enter().file_path)

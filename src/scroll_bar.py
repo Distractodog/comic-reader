@@ -63,7 +63,7 @@ class OverlayScrollBar(QWidget):
         self._fade.stop()
         if self._shown < 1:
             self._set_shown(1.0)
-        self._hide_timer.start()
+        self._hide_timer.start(motion.SCROLLBAR_HIDE_MS)
 
     def _moved(self, *_) -> None:
         self.wake()
@@ -86,6 +86,8 @@ class OverlayScrollBar(QWidget):
         self._grow.setStartValue(self._wide)
         self._grow.setEndValue(value)
         self._grow.start()
+        if not value:
+            self._hide_timer.start(motion.SCROLLBAR_LEFT_MS)
 
     def _set_wide(self, value) -> None:
         self._wide = value or 0.0

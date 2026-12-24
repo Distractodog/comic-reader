@@ -1229,6 +1229,7 @@ class MainWindow(QMainWindow):
         self._sidebar_host = container
         self._loading_overlay = _LoadingOverlay(container)
         self._page_change = PageChange(container, content)
+        self.viewer.verticalScrollBar().valueChanged.connect(lambda: self._page_change.page_changed())
         h_layout = QHBoxLayout(container)
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(0)
@@ -1244,6 +1245,7 @@ class MainWindow(QMainWindow):
             self._title_bar = bar = title_bar.TitleBar(self)
             bar.back_clicked.connect(self._on_title_back)
             bar.fullscreen_clicked.connect(self._toggle_window_fullscreen)
+            bar.pressed.connect(lambda: self._sidebar.is_open() and self._sidebar.collapse())
             whole = QWidget()
             column = QVBoxLayout(whole)
             column.setContentsMargins(0, 0, 0, 0)
@@ -1862,8 +1864,8 @@ class MainWindow(QMainWindow):
     def _back_to_library(self):
         # Cancel any comic still opening in the background.
         self._open_gen += 1
+        at = self._page_change.back() if self._animations_enabled else None
         self._loading_overlay.stop()
-        self._page_change.stop()
         # Returning to the library is just an in-window view switch — stay in
         # whatever fullscreen state the user chose (Esc still leaves fullscreen).
         if self._webtoon_save_timer.isActive():
@@ -1885,7 +1887,6 @@ class MainWindow(QMainWindow):
             self._stack.setCurrentIndex(0)
             self._page_tint.hide()
             self._show_sidebar()
-        at = self._page_change.back() if self._animations_enabled else None
         do_switch()
         if at is not None:
             self._bookshelf.come_back(at)
@@ -3163,6 +3164,7 @@ class MainWindow(QMainWindow):
             parts = (ms / motion.BAR_DIM_IN_MS, ms / motion.BAR_DIM_IN_MS, 1 - (1 - late) ** 3)
         else:
             parts = (ms / motion.BAR_DIM_OUT_MS, ms / motion.RAIL_FADE_OUT_MS, ms / motion.BAR_OUT_MS)
+        self._page_change.page_changed()
         goal = float(self._bars_on)
         self._set_bars(*(was + (goal - was) * min(1.0, part) for was, part in zip(self._bars_from, parts)))
 

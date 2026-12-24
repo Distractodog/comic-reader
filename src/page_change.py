@@ -58,18 +58,18 @@ class PageChange(QWidget):
         self._old = self._ground = self._new = QPixmap()
 
     def page_changed(self) -> None:
-        """Another page is asked for: no picture of the first one over it."""
+        """The page, its place or the bars change: no older picture over them."""
         if self._shown_at is not None:
             self.stop()
 
     # ----- in between -----
 
     def _start(self, back: bool) -> None:
+        began, seen = time.monotonic(), self.parentWidget().grab()     # with this over it, if it is still busy
         self.stop()
-        self._began = time.monotonic()
+        self._began, self._old = began, seen
         self._back, self._ready, self._shown_at = back, False, None
         self._now = ("old", 1.0)
-        self._old = self.parentWidget().grab()
 
     def _cover_all(self) -> None:
         self.setGeometry(self.parentWidget().rect())

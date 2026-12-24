@@ -17,9 +17,7 @@ from posixpath import dirname, normpath
 import re
 import xml.etree.ElementTree as ET
 
-import py7zr
 import rarfile
-import pymupdf as fitz
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage
 
@@ -230,6 +228,7 @@ class CB7Reader(_ArchiveReader):
     def __init__(self, file_path: str):
         super().__init__(file_path)
         self._tmpdir = tempfile.TemporaryDirectory()
+        import py7zr        # slow to load, so only when needed
         with py7zr.SevenZipFile(file_path, mode="r") as sz:
             all_names = sz.getnames()
             self.pages = self._filter_and_sort(all_names)
@@ -267,6 +266,7 @@ def _pdf_render_matrix(page: fitz.Page, doc: fitz.Document) -> fitz.Matrix:
     which the viewer then upscales and looks soft. Scale to the largest
     embedded image instead; fall back to 2× for vector-only pages.
     """
+    import pymupdf as fitz
     _BASE_SCALE = 2.0
     _MAX_LONG_SIDE = 8192
 
@@ -292,6 +292,7 @@ def _pdf_matrix_for_min_long_side(
     page: fitz.Page, matrix: fitz.Matrix, min_long_side: int
 ) -> fitz.Matrix:
     """Ensure a PDF page renders at least ``min_long_side`` pixels on its long edge."""
+    import pymupdf as fitz
     _MAX_LONG_SIDE = 8192
     if min_long_side <= 0:
         return matrix
@@ -353,6 +354,7 @@ def render_page_qimage(
 class PDFReader(ComicReader):
     def __init__(self, file_path: str):
         super().__init__(file_path)
+        import pymupdf as fitz      # slow to load, so only when needed
         self._doc = fitz.open(file_path)
         self.pages = list(range(self._doc.page_count))
 

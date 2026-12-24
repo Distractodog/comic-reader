@@ -213,7 +213,7 @@ class OpaqueMenu(QMenu):
         super().showEvent(event)
         self._unfold = unfold = QVariantAnimation(self)
         unfold.setDuration(250)
-        unfold.setEasingCurve(motion.settle())
+        unfold.setEasingCurve(motion.unfold())
         unfold.setStartValue(0.5)
         unfold.setEndValue(1.0)
         unfold.valueChanged.connect(

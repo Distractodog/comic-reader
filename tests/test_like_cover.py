@@ -35,6 +35,15 @@ class Window(unittest.TestCase):
 
 
 class LikeCover(Window):
+    def test_a_search_goes_through_the_library_wherever_it_begins(self):
+        comic = self.enter()
+        for page in (self.shelf.show_bookmarks, self.shelf.show_currently_reading):
+            page()
+            base.spin(0.6)
+            self.shelf.search("Alpha 1")
+            base.spin(1.0)
+            self.assertIn(comic.id, self.shelf._comic_tiles)
+
     def test_tiles_keep_their_size_and_place(self):
         self.enter()
         base.spin(1.0)

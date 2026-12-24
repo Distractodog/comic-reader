@@ -509,15 +509,16 @@ class _Tile(QWidget):
                     QRectF(inset, (top + i * step - m.dy()) / px, TILE_W - 2 * inset, thick / px),
                     QColor(color),
                 )
-        painter.fillRect(r, _COVER_BG)
-        if self._pixmap:
+        if self._pixmap:        # it fades in over the bare ground, as in Cover
             painter.setOpacity(self._cover_opacity)
             src = QRectF(self._pixmap.rect())
             if self.stacked:
                 src.setHeight(src.height() * r.height() / COVER_H)
             painter.drawPixmap(QRectF(r), self._pixmap, src)
-            painter.setOpacity(1.0)
-        elif not self.cover_path:
+        elif self.cover_path:
+            return              # nothing until the cover is loaded
+        else:
+            painter.fillRect(r, _COVER_BG)
             icons.draw(painter, "book", r.center().x(), r.center().y(), _PLACEHOLDER_FG, 28)
         # Fade the foot of the cover so the progress line and titles read clearly.
         fade_h = int(r.height() * (0.45 if OVERLAY else 0.3))
@@ -525,6 +526,7 @@ class _Tile(QWidget):
         fade.setColorAt(0, QColor(0, 0, 0, 0))
         fade.setColorAt(1, QColor(0, 0, 0, 235 if OVERLAY else 120))
         painter.fillRect(QRect(0, r.bottom() - fade_h, TILE_W, fade_h + 1), fade)
+        painter.setOpacity(1.0)
 
     def _draw_hover_outline(self, painter: QPainter) -> None:
         """Two pixels just inside the tile, clearer while pressed. Never scaled."""
@@ -1783,6 +1785,9 @@ class BookshelfView(QWidget):
 
     def _apply_search(self):
         if self._search_query:
+            # A search always goes through the whole library, wherever it began.
+            self._currently_reading_mode = False
+            self._bookmarks_mode = False
             self._header.set_search_mode()
             self._repopulate()
         else:
