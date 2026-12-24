@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFontDatabase, QIcon
 from PyQt6.QtWidgets import QApplication
 
@@ -46,6 +46,8 @@ def _activate_macos_app() -> None:
 def prepare(app: QApplication) -> None:
     """Fonts and base style, before any window exists."""
     app.setStyle(AppStyle())
+    for effect in (Qt.UIEffect.UI_AnimateMenu, Qt.UIEffect.UI_FadeMenu):
+        app.setEffectEnabled(effect, False)     # menus unfold in their own way
     # Bundled serif, used for the text of ebooks.
     for ttf in resource_path("fonts").glob("*.ttf"):
         QFontDatabase.addApplicationFont(str(ttf))
