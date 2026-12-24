@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 
+import motion
 from app_info import APP_DISPLAY_NAME, app_settings
 
 from PyQt6.QtCore import (
@@ -62,10 +63,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-# Minimum time the loading screen stays up. Fast opens are held to this so the
-# screen reads as a deliberate transition (and the reader finishes preparing
-# underneath) instead of an unrecognizable flicker.
-_LOADING_SCREEN_AFTER_MS = 200     # most comics are open before this
+_LOADING_SCREEN_AFTER_MS = motion.OPEN_PAGE_MS - 20    # most comics are open before this
 
 
 def _hex_to_rgba(hex_color: str, alpha: int) -> str:
@@ -95,10 +93,9 @@ class _LoadingOverlay(QWidget):
         self._fx = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self._fx)
         self._fade = QPropertyAnimation(self._fx, b"opacity", self)
-        self._fade.setDuration(120)
+        self._fade.setDuration(motion.OPEN_FADE_MS)
         self._fade.setStartValue(1.0)
         self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.finished.connect(self._after_fade)
         # Track the stack's size so the overlay always fills it.
         parent.installEventFilter(self)
@@ -111,6 +108,7 @@ class _LoadingOverlay(QWidget):
 
     def _tick(self):
         self._angle = (self._angle + 6.5) % 360  # one full turn ≈ 0.9s
+        self.raise_()
         self.update()
 
     def _rescale(self):
@@ -577,8 +575,8 @@ class _HideSidebarDialog(QDialog):
 from archive_handler import ComicReader, open_comic
 import bookshelf as bookshelf_mod
 import icons
-import motion
 import prefs
+from page_change import PageChange
 from bookshelf import BookshelfView
 from dedupe_scanner import DuplicateScanner
 from duplicates_dialog import DuplicatesDialog
@@ -1161,7 +1159,6 @@ class MainWindow(QMainWindow):
         # Instant loading screen + background archive opening.
         self._page_tint = PageTint(self._stack)
         self._page_dim = _PageDim(self._stack)
-        self._loading_overlay = _LoadingOverlay(self._stack)
         self._open_gen = 0
         self._open_worker: _ComicOpenWorker | None = None
         self._opening_path: str | None = None
@@ -1230,6 +1227,8 @@ class MainWindow(QMainWindow):
 
         container = QWidget()
         self._sidebar_host = container
+        self._loading_overlay = _LoadingOverlay(container)
+        self._page_change = PageChange(container, content)
         h_layout = QHBoxLayout(container)
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(0)
@@ -1295,18 +1294,6 @@ class MainWindow(QMainWindow):
         self._reader_footer.installEventFilter(self)
         content.installEventFilter(self)
         self._position_reader_overlays()
-
-        self._trans_overlay = QLabel(content)
-        self._trans_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._trans_overlay.hide()
-        self._opacity_effect = QGraphicsOpacityEffect(self._trans_overlay)
-        self._trans_overlay.setGraphicsEffect(self._opacity_effect)
-        self._trans_anim = QPropertyAnimation(self._opacity_effect, b"opacity", self)
-        self._trans_anim.setDuration(520)
-        self._trans_anim.setStartValue(1.0)
-        self._trans_anim.setEndValue(0.0)
-        self._trans_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self._trans_anim.finished.connect(self._trans_overlay.hide)
 
         self._bookshelf.comic_opened.connect(self._open_comic_from_bookshelf)
         self._bookshelf.bookmark_opened.connect(self._open_bookmark_from_bookshelf)
@@ -1560,7 +1547,11 @@ class MainWindow(QMainWindow):
             if action == self._go_home:
                 self._close_settings()
                 return              # back to where the comic was opened
-        action()
+        self._bookshelf.from_rail = True
+        try:
+            action()
+        finally:
+            self._bookshelf.from_rail = False
 
     def _show_sidebar(self) -> None:
         self._bars_anim.stop()
@@ -1829,22 +1820,6 @@ class MainWindow(QMainWindow):
         self._thumb_shortcut_action = thumb_action
 
 
-    def _fade_switch(self, switch_fn):
-        """Capture the current stack view, run switch_fn, then fade the capture out."""
-        if not getattr(self, "_animations_enabled", True):
-            switch_fn()
-            return
-        grab = self._stack.grab()
-        stack_geom = self._stack.geometry()
-        switch_fn()
-        self._trans_overlay.setPixmap(grab)
-        self._trans_overlay.setGeometry(stack_geom)
-        self._trans_overlay.show()
-        self._trans_overlay.raise_()
-        self._trans_anim.stop()
-        self._opacity_effect.setOpacity(1.0)
-        self._trans_anim.start()
-
     # ----- Library / reader navigation -----
 
     def _open_comic_from_bookshelf(self, path: str):
@@ -1860,6 +1835,7 @@ class MainWindow(QMainWindow):
         # Cancel any comic still opening in the background.
         self._open_gen += 1
         self._loading_overlay.stop()
+        self._page_change.stop()
         if self._current_comic_id is None or self._current_comic_id not in comic_ids:
             return
         self._record_reading_session()
@@ -1887,6 +1863,7 @@ class MainWindow(QMainWindow):
         # Cancel any comic still opening in the background.
         self._open_gen += 1
         self._loading_overlay.stop()
+        self._page_change.stop()
         # Returning to the library is just an in-window view switch — stay in
         # whatever fullscreen state the user chose (Esc still leaves fullscreen).
         if self._webtoon_save_timer.isActive():
@@ -1908,7 +1885,10 @@ class MainWindow(QMainWindow):
             self._stack.setCurrentIndex(0)
             self._page_tint.hide()
             self._show_sidebar()
-        self._fade_switch(do_switch)
+        at = self._page_change.back() if self._animations_enabled else None
+        do_switch()
+        if at is not None:
+            self._bookshelf.come_back(at)
         self.setWindowTitle(APP_DISPLAY_NAME)
         self._current_comic_id = None
 
@@ -2441,6 +2421,8 @@ class MainWindow(QMainWindow):
         self._opening_path = path
         self._opening_start_at_top = start_at_top
         self._opening_target_page = target_page
+        if self._animations_enabled and not self._is_reading_view():
+            self._page_change.open(self._bookshelf.hide_covers)
         self._loading_overlay.start(cover)
         worker = _ComicOpenWorker(self._open_gen, path, start_page, spread, webtoon, self)
         worker.done.connect(self._on_comic_opened)
@@ -2460,11 +2442,13 @@ class MainWindow(QMainWindow):
         self._open_worker = None
         if error:
             self._loading_overlay.stop()
+            self._page_change.stop()
             QMessageBox.critical(self, "Error", f"Could not open file:\n{error}")
             return
         if reader.page_count() == 0:
             reader.close()
             self._loading_overlay.stop()
+            self._page_change.stop()
             QMessageBox.warning(self, "Empty", "No pages found in this file.")
             return
         self._reader = reader
@@ -2606,17 +2590,20 @@ class MainWindow(QMainWindow):
         gen = self._open_gen
         if not self._webtoon_mode:
             self._loading_overlay.finish()
+            self._page_change.page_is_there()
 
         # Failsafe: never leave the loading screen stuck (e.g. a webtoon page
         # that fails to decode) — force the reveal after 10s.
         def failsafe():
             if gen == self._open_gen:
                 self._loading_overlay.finish()
+                self._page_change.page_is_there()
 
         QTimer.singleShot(10000, failsafe)
 
     def _on_webtoon_start_page_rendered(self) -> None:
         self._loading_overlay.finish()
+        self._page_change.page_is_there()
 
     def _load_ebook(self, path: str):
         """Open a text/novel EPUB in the dedicated ebook reader."""
@@ -2692,7 +2679,10 @@ class MainWindow(QMainWindow):
             self._chrome_hidden = False
             self._apply_reading_chrome()
 
-        QTimer.singleShot(180, lambda: self._fade_switch(do_switch))
+        if self._animations_enabled and not self._is_reading_view():
+            self._page_change.open(self._bookshelf.hide_covers)
+        do_switch()
+        self._page_change.page_is_there()
 
     def _on_ebook_chapter_changed(self, index: int) -> None:
         self._current_page = index
@@ -2727,6 +2717,7 @@ class MainWindow(QMainWindow):
     def _show_current_page(self, direction: int = 0):
         if not self._reader:
             return
+        self._page_change.page_changed()
         self._late.stop()
         self._shown = len(self._pages_wanted())
         self._sync_page_position()

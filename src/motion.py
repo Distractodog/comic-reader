@@ -28,15 +28,30 @@ KEY_SHARE = 1 / 3       # of the hidden part of the page
 RAIL_OPEN_MS = 330
 RAIL_CLOSE_MS = 140     # out expo
 
-PAGE_LEAVE_MS = 240     # old covers stay this long after the click
+PAGE_LEAVE_MS = 145     # old covers stay this long after the click
+PAGE_EMPTY_MS = 185     # then only the ground, until the new page comes
+RAIL_LEAVE_MS = 85      # the same from the rail
+RAIL_EMPTY_MS = 140
 PAGE_IN_MS = 340
 PAGE_IN_WAY = 140       # px the new page comes up from below
-PAGE_BACK_MS = 600
-PAGE_BACK_WAY = 40
+PAGE_BACK_MS = 650
+PAGE_BACK_WAY = 22
 PAGE_FADE_MS = 120      # old title and background
-TITLE_FADE_MS = 200
+TITLE_WAIT_MS = 100      # between the old title and the new one
+TITLE_FADE_MS = 250
 COVER_FADE_MS = 975     # linear
 COVER_FADE_STEP_MS = 20  # each tile a little later than the one before
+
+# From the click on a comic: covers gone, black, page seen; then its fade.
+OPEN_LEAVE_MS = 150
+OPEN_BLACK_MS = 320
+OPEN_PAGE_MS = 480
+OPEN_FIRST = 0.1        # how strong the page is at first, and for how long
+OPEN_HOLD_MS = 95
+OPEN_FADE_MS = 285      # linear
+# From the click on back: comic gone, library seen.
+CLOSE_LEAVE_MS = 145
+CLOSE_BLACK_MS = 295
 
 BAR_IN_DELAY_MS = 55
 BAR_IN_MS = 170         # out cubic

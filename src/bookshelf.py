@@ -1159,13 +1159,12 @@ class _HeaderTitle(QLabel):
             self._fade.stop()
             self._shown, self._level = text, 1.0
         elif text != self._shown:
-            self._run(0.0, motion.PAGE_FADE_MS)
+            self._run(0.0, motion.PAGE_FADE_MS, motion.PAGE_LEAVE_MS)
 
-    def _run(self, to: float, ms: int) -> None:
+    def _run(self, to: float, ms: int, wait: int) -> None:
         self._fade.stop()
-        self._fade.setStartValue(self._level)
-        self._fade.setEndValue(to)
-        self._fade.setDuration(ms)
+        self._fade.setKeyValues([(0.0, self._level), (wait / (wait + ms), self._level), (1.0, to)])
+        self._fade.setDuration(wait + ms)
         self._fade.start()
 
     def _set_level(self, value) -> None:
@@ -1175,7 +1174,7 @@ class _HeaderTitle(QLabel):
     def _next_text(self) -> None:
         if self._shown != self.text():
             self._shown = self.text()
-            self._run(1.0, motion.TITLE_FADE_MS)
+            self._run(1.0, motion.TITLE_FADE_MS, motion.TITLE_WAIT_MS)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -1692,6 +1691,8 @@ class BookshelfView(QWidget):
         self._nav_anim.finished.connect(self._nav_overlay.hide)
         self._shown_place: tuple | None = None
         self._page_back = False
+        self._page_gone = False         # the old page was taken away already
+        self.from_rail = False          # set while the rail changes the page
         self._page_y = 0                # how far below its place the page is while coming in
         self._page_at = 0.0             # when the page on screen came in
         self._going_back = False
@@ -1722,6 +1723,9 @@ class BookshelfView(QWidget):
         # Refresh on any filing change: a comic added to a shelf must vanish
         # from the home grid / its home folder, and a removal must reappear.
         self._nav_transition(self._repopulate)
+
+    def hide_covers(self, on: bool) -> None:
+        self._set_page_y(self._scroll.viewport().height() if on else 0)
 
     def refresh(self):
         """Reload from library — call after scanning or returning from reader."""
@@ -2320,14 +2324,30 @@ class BookshelfView(QWidget):
         if not moved:
             self._nav_anim.start()
             return
-        self._page_at = started + motion.PAGE_LEAVE_MS / 1000
-        self._page_back = self._going_back
-        self._set_page_y(vp.height())       # out of sight until its turn
-        self._page_wait.start(max(0, round((self._page_at - time.monotonic()) * 1000)))
+        leave, empty = ((motion.RAIL_LEAVE_MS, motion.RAIL_EMPTY_MS) if self.from_rail
+                        else (motion.PAGE_LEAVE_MS, motion.PAGE_EMPTY_MS))
+        self._page_gone = False
+        self._come_in(started + (leave + empty) / 1000, self._going_back)
+        self._page_wait.start(max(0, round((started + leave / 1000 - time.monotonic()) * 1000)))
+
+    def _come_in(self, at: float, back: bool) -> None:
+        self._page_at, self._page_back = at, back
+        self._set_page_y(self._scroll.viewport().height())      # out of sight until its turn
+
+    def come_back(self, at: float) -> None:
+        """Back from a comic: the page comes in at the time *at*."""
+        self._page_anim.stop()
+        self._page_gone = True
+        self._come_in(at, back=True)
+        self._page_wait.start(max(0, round((at - time.monotonic()) * 1000)))
 
     def _page_in(self) -> None:
-        self._nav_overlay.hide()
-        self._nav_overlay.setPixmap(QPixmap())
+        if not self._page_gone:
+            self._page_gone = True
+            self._nav_overlay.hide()
+            self._nav_overlay.setPixmap(QPixmap())
+            self._page_wait.start(max(0, round((self._page_at - time.monotonic()) * 1000)))
+            return
         way = motion.PAGE_BACK_WAY if self._page_back else motion.PAGE_IN_WAY
         self._page_anim.setDuration(motion.PAGE_BACK_MS if self._page_back else motion.PAGE_IN_MS)
         self._page_anim.setStartValue(float(way))

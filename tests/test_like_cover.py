@@ -68,13 +68,42 @@ class LikeCover(unittest.TestCase):
         while time.monotonic() - began < 0.9:
             base.spin(0.005)
             seen.append((time.monotonic() - began, shelf._nav_overlay.isVisible(), shelf._grid_widget.y()))
-        early = [s for s in seen if s[0] < motion.PAGE_LEAVE_MS / 1000 - 0.03]
+        leave, come = motion.PAGE_LEAVE_MS / 1000, (motion.PAGE_LEAVE_MS + motion.PAGE_EMPTY_MS) / 1000
+        early = [s for s in seen if s[0] < leave - 0.03]
         self.assertTrue(all(s[1] and s[2] >= 500 for s in early), early)
-        late = [s for s in seen if s[0] > motion.PAGE_LEAVE_MS / 1000 + 0.06]
+        empty = [s for s in seen if leave + 0.04 < s[0] < come - 0.03]      # only the ground
+        self.assertTrue(empty and all(not s[1] and s[2] >= 500 for s in empty), empty)
+        late = [s for s in seen if s[0] > come + 0.06]
         self.assertFalse(any(s[1] for s in late))
         self.assertTrue(all(a[2] >= b[2] for a, b in zip(late, late[1:])))
         self.assertLess(late[0][2], motion.PAGE_IN_WAY)
         self.assertEqual(late[-1][2], 0)
+
+    def test_a_comic_opens_and_closes_through_black(self):
+        w, change = self.w, self.w._page_change
+        comic = self.enter()
+        base.spin(1.0)
+
+        def watch(act, seconds):
+            seen, began = [], time.monotonic()
+            act()
+            while time.monotonic() - began < seconds:
+                base.spin(0.005)
+                seen.append((round((time.monotonic() - change._began) * 1000), not change.isHidden() and change._now))
+            return lambda ms: next(s for at, s in seen if at >= ms)
+
+        at = watch(lambda: w._open_comic_from_bookshelf(comic.file_path), 1.1)
+        self.assertEqual([at(t)[0] for t in (80, 240, 400, 540)], ["old", "ground", "black", "new"])
+        self.assertAlmostEqual(at(540)[1], 0.1)
+        self.assertAlmostEqual(at(720)[1], 0.55, delta=0.1)
+        self.assertFalse(at(960))
+        self.assertTrue(w._is_reading_view())
+        at = watch(w._back_to_library, 0.5)
+        self.assertEqual([at(t)[0] for t in (80, 220)], ["old", "black"])
+        self.assertFalse(at(350))
+        base.spin(0.8)
+        self.assertEqual(self.shelf._grid_widget.y(), 0)
+        self.assertFalse(w._is_reading_view())
 
     def test_keys_move_a_frame_through_the_grid(self):
         self.enter()
