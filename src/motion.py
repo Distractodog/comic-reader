@@ -65,6 +65,12 @@ BAR_DIM_IN_MS = 150     # linear, page and rail together
 BAR_DIM_OUT_MS = 300
 RAIL_FADE_OUT_MS = 190
 
+# Full screen: the title bar comes when the pointer is at the top edge.
+TITLE_EDGE = 2          # px from the edge
+TITLE_WATCH_MS = 40
+TITLE_IN_MS = 167
+TITLE_OUT_MS = 167
+
 POINTER_HIDE_MS = 2700
 SCROLLBAR_HIDE_MS = 2100
 SCROLLBAR_LEFT_MS = 1200        # the line stays this long after the bar was wide

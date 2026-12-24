@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -16,7 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from library import Library
+from library import Library, comic_name
 
 
 class DuplicatesDialog(QDialog):
@@ -81,7 +80,7 @@ class DuplicatesDialog(QDialog):
 
             for comic in group:
                 row = QHBoxLayout()
-                name = comic.title or Path(comic.file_path).stem
+                name = comic_name(comic)
                 lbl = QLabel(f"{name}\n{comic.file_path}")
                 lbl.setWordWrap(True)
                 row.addWidget(lbl, 1)

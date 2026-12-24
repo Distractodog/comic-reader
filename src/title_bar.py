@@ -11,11 +11,12 @@ from __future__ import annotations
 import ctypes
 import sys
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QGuiApplication, QPainter
+from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, QVariantAnimation, pyqtSignal
+from PyQt6.QtGui import QColor, QCursor, QFont, QGuiApplication, QPainter
 from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 import icons
+import motion
 import themes
 from app_info import windows_has_font
 
@@ -114,6 +115,14 @@ class TitleBar(QWidget):
         self.place: QRect | None = None     # of the window, when neither maximized nor full screen
         self._over = ""         # the window button under the pointer
         self._held = ""         # the one that is pressed
+        self._floating = False          # full screen: away until the pointer is at the top edge
+        self._out = False               # on its way in, or there
+        self._watch = QTimer(self)
+        self._watch.setInterval(motion.TITLE_WATCH_MS)
+        self._watch.timeout.connect(lambda: self.follow(QCursor.pos()))
+        self._slide = QVariantAnimation(self)
+        self._slide.valueChanged.connect(lambda y: self.move(0, round(y)))
+        self._slide.finished.connect(lambda: self.setVisible(self._out or not self._floating))
         window.windowTitleChanged.connect(self.update)
         window.installEventFilter(self)
 
@@ -125,6 +134,45 @@ class TitleBar(QWidget):
             if _has_caption(hwnd) and not _user.IsZoomed(hwnd) and not _user.IsIconic(hwnd):
                 self.place = obj.geometry()
         return False
+
+    # ----- full screen -----
+
+    def set_floating(self, on: bool) -> None:
+        """In full screen the bar lies over the page and comes when the pointer
+        goes to the top edge, so the window can be closed from there."""
+        if on == self._floating:
+            return
+        self._floating, self._out = on, False
+        self._slide.stop()
+        column = self.parentWidget().layout()
+        if on:
+            column.removeWidget(self)
+            self.setGeometry(0, -HEIGHT, self.parentWidget().width(), HEIGHT)
+            self.hide()
+            self._watch.start()
+        else:
+            self._watch.stop()
+            column.insertWidget(0, self)
+            self.show()
+
+    def follow(self, pointer: QPoint) -> None:
+        """Come or go with the pointer, given in places of the screen."""
+        window = self.window()
+        spot = window.mapFromGlobal(pointer)
+        here = window.isActiveWindow() and 0 <= spot.x() < window.width() and spot.y() >= 0
+        room = HEIGHT if self._out else motion.TITLE_EDGE
+        out = bool(here and spot.y() < room) or bool(self._out and self._held)
+        if out != self._out:
+            self._out = out
+            self.setGeometry(0, self.y(), window.width(), HEIGHT)
+            self.show()
+            self.raise_()
+            self._slide.stop()
+            self._slide.setStartValue(float(self.y()))
+            self._slide.setEndValue(0.0 if out else float(-HEIGHT))
+            self._slide.setDuration(motion.TITLE_IN_MS if out else motion.TITLE_OUT_MS)
+            self._slide.setEasingCurve(motion.settle())
+            self._slide.start()
 
     # ----- the look -----
 
@@ -149,7 +197,7 @@ class TitleBar(QWidget):
         """Windows' own signs and colours, measured from Cover."""
         dark = QColor(c["text"]).lightness() > 127
         signs = {"minimize": 0xE921, "close": 0xE8BB,
-                 "maximize": 0xE923 if self.window().isMaximized() else 0xE922}
+                 "maximize": 0xE923 if self._floating or self.window().isMaximized() else 0xE922}
         font = QFont("Segoe Fluent Icons" if windows_has_font("SegoeIcons.ttf") else "Segoe MDL2 Assets")
         font.setPixelSize(10)
         painter.setFont(font)
@@ -189,7 +237,8 @@ class TitleBar(QWidget):
         spot = QPoint(int(x), int(y))
         if not self.rect().contains(spot) or isinstance(self.childAt(spot), QPushButton):
             return ""
-        return next((name for name in _BUTTONS if self._button_rect(name).contains(spot)), "bar")
+        rest = "" if self._floating else "bar"      # in full screen there is nothing to drag
+        return next((name for name in _BUTTONS if self._button_rect(name).contains(spot)), rest)
 
     def native(self, message) -> int | None:
         """Answer a message of Windows to the window; None leaves it to Qt."""
@@ -241,7 +290,9 @@ class TitleBar(QWidget):
             self._mark(name, held)
         elif what == _NCLBUTTONUP:
             self._mark(name, "")
-            if name and name == held:
+            if name == held == "maximize" and self._floating:
+                self.fullscreen_clicked.emit()
+            elif name and name == held:
                 order = {"minimize": _MINIMIZE, "close": _CLOSE,
                          "maximize": _RESTORE if _user.IsZoomed(hwnd) else _MAXIMIZE}[name]
                 _user.PostMessageW(hwnd, _SYSCOMMAND, order, 0)

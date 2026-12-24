@@ -583,7 +583,8 @@ from duplicates_dialog import DuplicatesDialog
 from ebook_viewer import EbookViewer
 from epub_book import EpubBook, is_text_epub
 from keybindings import ACTIONS, KeybindingDialog, KeybindingManager
-from library import Library, ReadingSettings, Shelf
+import library as library_module
+from library import Library, ReadingSettings, Shelf, comic_name
 from translating import can_translate
 from library_scanner import SCANNABLE_EXTENSIONS, CoverMender, LibraryScanner
 from long_paths import on_disk
@@ -1077,6 +1078,7 @@ class MainWindow(QMainWindow):
         self._nav_order_ids: list[int] = []
         self._settings = app_settings()
         self._library = Library()
+        library_module.stored_titles = prefs.get_bool(prefs.STORED_TITLES)
         self._scan_thread: QThread | None = None
         self._scanner: LibraryScanner | None = None
         self._scan_progress: QProgressDialog | None = None
@@ -1421,7 +1423,9 @@ class MainWindow(QMainWindow):
         self._bookshelf._header.put_back_outside(shown)
         self._bookshelf._header.blockSignals(False)
         if bar is not None:
-            bar.setVisible(shown)
+            bar.set_floating(not shown)
+            if shown:
+                bar.show()
             bar.back.setVisible(self._is_reading_view() or self._bookshelf._header.has_back
                                 or not self._settings_view.isHidden())
             bar.update()
@@ -2397,7 +2401,7 @@ class MainWindow(QMainWindow):
             and target_page is None
             and not start_at_top
         ):
-            title = comic.title or Path(path).stem
+            title = comic_name(comic)
             start_at_top = self._ask_completed_comic_open(title)
         cover = comic.cover_path if comic is not None else None
         start_page = 0
@@ -2851,7 +2855,7 @@ class MainWindow(QMainWindow):
         if self._current_comic_id is not None:
             next_in_series = self._library.get_next_in_series(self._current_comic_id)
             if next_in_series is not None:
-                title = next_in_series.title or Path(next_in_series.file_path).stem
+                title = comic_name(next_in_series)
                 self.load_file(next_in_series.file_path, start_at_top=True)
                 self.statusBar().showMessage(f"Opened next in series: {title}", 3500)
                 return True

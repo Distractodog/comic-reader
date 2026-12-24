@@ -1,0 +1,87 @@
+"""The library shows the folders as they are on the disk. Run: python -m unittest discover tests"""
+import unittest
+from pathlib import Path
+
+import test_tags_and_mcp as base
+import library as library_module
+from library import Library, is_inside
+from main_window import MainWindow
+
+HOME = Path(base.HOME.name, "Tree")
+FILES = ["Loose 2.cbz", "Loose 10.cbz", "Manga/Short.cbz", "Manga/Long/Vol 2/b.cbz", "Manga/Long/Vol 1/z.cbz",
+         "Manga/Long/Vol 1/a.cbz", "Manga/Long/Vol 10/c.cbz", "Manga Extra/e.cbz", "West/Deep/Deeper/w.cbz"]
+
+
+class Tree(unittest.TestCase):
+    def setUp(self):
+        self.lib = Library()
+        with self.lib.transaction() as cur:
+            cur.execute("DELETE FROM comics")
+        for name in FILES:
+            path = HOME / name
+            comic = self.lib.add_comic(str(path), page_count=3, file_size=1, title="Chapter 1", source_folder=str(HOME))
+            self.lib.set_cover_path(comic, f"cover of {path.stem}")
+        self.w = MainWindow()
+        self.shelf = self.w._bookshelf
+        self.addCleanup(self.lib.close)
+        self.addCleanup(self.w.close)
+        self.w.show()
+        base.spin(0.4)
+
+    def shown(self):
+        """Folders as "name (comics)", comics by the name on the tile."""
+        base.spin(0.6)
+        folders = [f"{t._folder.name} ({t._folder.comic_count})" for t in self.shelf._ordered_tiles if hasattr(t, "_folder")]
+        return folders + [library_module.comic_name(t._comic) for t in self.shelf._ordered_tiles if hasattr(t, "_comic")]
+
+    def test_down_and_up_again(self):
+        self.assertEqual(self.shown(), ["Manga (5)", "Manga Extra (1)", "West (1)", "Loose 2", "Loose 10"])
+        self.shelf._show_comics(str(HOME / "Manga"))
+        self.assertEqual(self.shown(), ["Long (4)", "Short"])
+        self.shelf._show_comics(str(HOME / "Manga" / "Long"))
+        self.assertEqual(self.shown(), ["Vol 1 (2)", "Vol 2 (1)", "Vol 10 (1)"])
+        self.shelf._show_comics(str(HOME / "Manga" / "Long" / "Vol 1"))
+        self.assertEqual(self.shown(), ["a", "z"])
+        for name in ("Long", "Manga"):
+            self.shelf._on_back_clicked()
+            self.assertEqual(Path(self.shelf._current_folder).name, name)
+        self.shelf._on_back_clicked()
+        self.assertIsNone(self.shelf._current_folder)
+        self.assertFalse(self.shelf._header.has_back)
+
+    def test_covers_come_from_the_first_comic(self):
+        covers = {f.name: f.cover_path for f in self.lib.get_subfolders(None)}
+        self.assertEqual(covers, {"Manga": "cover of Short", "Manga Extra": "cover of e", "West": "cover of w"})
+        self.assertEqual(self.lib.get_subfolders(str(HOME / "Manga"))[0].cover_path, "cover of a")
+
+    def test_several_library_folders_are_tiles_of_their_own(self):
+        self.lib.add_comic(str(HOME.parent / "Other" / "Sub" / "o.cbz"), page_count=1, file_size=1,
+                           source_folder=str(HOME.parent / "Other"))
+        self.shelf.refresh()
+        self.assertEqual(self.shown(), ["Other (1)", "Tree (9)"])
+        self.shelf._show_comics(str(HOME))
+        self.assertEqual(self.shown()[0], "Manga (5)")
+        self.shelf._on_back_clicked()
+        self.assertEqual(self.shown(), ["Other (1)", "Tree (9)"])
+
+    def test_filter_search_choice_and_hiding_reach_the_deeper_folders(self):
+        comic = next(c for c in self.lib.get_all_comics() if c.file_path.endswith("w.cbz"))
+        self.lib.set_favorites([comic.id], True)
+        self.shelf._on_filter_changed("favorite")
+        self.assertEqual(self.shown(), ["West (1)"])
+        self.shelf._on_filter_changed("")
+        self.shelf._selected_folder_paths = {str(HOME / "Manga")}
+        self.assertEqual(len(self.shelf._resolve_batch_comic_ids()), 5)
+        self.assertEqual([f.name for f in self.lib.search_library("deep")[0]], ["Deep", "Deeper"])
+        self.lib.hide_folder(str(HOME / "Manga"))
+        self.shelf.refresh()
+        self.assertEqual(self.shown(), ["Manga Extra (1)", "West (1)", "Loose 2", "Loose 10"])
+
+    def test_windows_paths(self):
+        self.assertTrue(is_inside("C:\\Comics\\A", "C:\\Comics"))
+        self.assertTrue(is_inside("C:\\A", "C:\\"))
+        self.assertFalse(is_inside("C:\\Comics Two", "C:\\Comics"))
+
+
+if __name__ == "__main__":
+    unittest.main()

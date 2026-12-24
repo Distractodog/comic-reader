@@ -79,6 +79,8 @@ from library import (
     ReadingSettings,
     Shelf,
     apply_custom_display_order_items,
+    comic_name,
+    is_inside,
     natural_key,
 )
 import icons
@@ -191,13 +193,13 @@ def _grid_item_key(item) -> str:
 
 def _grid_item_label(item) -> str:
     if isinstance(item, Comic):
-        return item.title or Path(item.file_path).stem
+        return comic_name(item)
     if isinstance(item, Shelf):
         return item.name or ""
     if isinstance(item, Folder):
         return item.name or ""
     if isinstance(item, BookmarkEntry):
-        return item.title or Path(item.file_path).stem
+        return comic_name(item)
     return ""
 
 
@@ -727,7 +729,7 @@ class ComicTile(_Tile):
     reorder_requested = pyqtSignal(str, str, bool)      # dragged_key, target_key, insert_after
 
     def __init__(self, comic: Comic, selected: bool = False, parent=None):
-        title = comic.title or Path(comic.file_path).stem
+        title = comic_name(comic)
         super().__init__(title, parent)
         self._comic = comic
         self.set_selected(selected)
@@ -819,7 +821,7 @@ class ComicTile(_Tile):
         self._draw_progress(painter)
         if self._selected:
             self._draw_selection(painter)
-        title = self._comic.title or Path(self._comic.file_path).stem
+        title = comic_name(self._comic)
         status_y = self._draw_title(painter, title)
         self._draw_status(painter, self._status_text(), status_y)
         _paint_reorder_drop_hint(painter, TILE_W, self._tile_h - 2 * TILE_PAD, self._reorder_drop_hint)
@@ -880,7 +882,7 @@ class BookmarkRow(QPushButton):
 
         text_col = QVBoxLayout()
         text_col.setSpacing(5)
-        title = entry.title or Path(entry.file_path).stem
+        title = comic_name(entry)
         bookmark_label = entry.label or f"Page {entry.page_index + 1}"
         series_bits = []
         if entry.series:
@@ -930,7 +932,7 @@ def _bookmark_sort_key(entry: BookmarkEntry) -> tuple:
     return (
         entry.series_number is None,
         entry.series_number if entry.series_number is not None else 0,
-        (entry.title or Path(entry.file_path).stem).lower(),
+        (comic_name(entry)).lower(),
         entry.page_index,
     )
 
@@ -1759,7 +1761,12 @@ class BookshelfView(QWidget):
         self._pre_search_folder = None
         self._pre_search_shelf_id = None
         self._pre_search_shelf_name = ""
-        self._show_folders()
+        folder = self._current_folder
+        up = self._library.parent_in_tree(folder) if folder is not None and self._current_shelf_id is None else None
+        if up is not None:
+            self._show_comics(up)
+        else:
+            self._show_folders()
 
     # ----- Search (driven from the sidebar) -----
 
@@ -1893,7 +1900,7 @@ class BookshelfView(QWidget):
         shelf = next((s for s in self._library.get_shelves() if s.id == shelf_id), None)
         if comic and shelf:
             self.window().statusBar().showMessage(
-                f"Filed “{comic.title or Path(comic.file_path).stem}” into “{shelf.name}”",
+                f"Filed “{comic_name(comic)}” into “{shelf.name}”",
                 3500,
             )
         self._nav_transition(self._repopulate)
@@ -2004,7 +2011,7 @@ class BookshelfView(QWidget):
     def _filter_comics(self, comics: list[Comic]) -> list[Comic]:
         if not self._status_filter:
             return comics
-        return [c for c in comics if self._passes_filter(c)]
+        return [c for c in comics if isinstance(c, Folder) or self._passes_filter(c)]
 
     def _shelf_matches_filter(self, shelf_id: int) -> bool:
         """True when a shelf has at least one comic passing the current filter."""
@@ -2016,21 +2023,26 @@ class BookshelfView(QWidget):
         return False
 
     def _home_folder_items(self) -> list[Folder]:
-        """Folder tiles for the home grid: folders holding comics not yet filed
-        onto any manual shelf, so unsorted comics appear grouped by folder
-        (rather than as loose individual tiles) next to the bookshelves.
+        """Folder tiles for the Library page: the topmost folders that hold comics
+        not yet filed onto any manual shelf, themselves or further down."""
+        return self._subfolders(None)
 
-        Counts reflect unsorted comics only; once a folder's comics are all
-        filed onto shelves it disappears from the home grid entirely."""
-        folders = self._library.get_unsorted_folders()
+    def _subfolders(self, folder_path: str | None) -> list[Folder]:
+        folders = self._library.get_subfolders(folder_path)
         if not self._status_filter:
             return folders
-        keep = []
-        for f in folders:
-            comics = self._library.get_unsorted_comics_in_folder(f.path)
-            if any(self._passes_filter(c) for c in comics):
-                keep.append(f)
-        return keep
+        passing = self._filter_comics(self._library.get_unsorted_comics())
+        keep = {f.path for f in self._library.get_subfolders(folder_path, passing)}
+        return [f for f in folders if f.path in keep]
+
+    def _home_items(self, shelves: list[Shelf]) -> list:
+        """The Library page: the bookshelves, then the folders and the comics that
+        lie loose beside them, as they are on the disk."""
+        home = self._library.home_folder()
+        loose = [] if home is None else self._filter_comics(
+            self._library.get_unsorted_comics_in_folder(home, sort_by=self._sort_by, order=self._sort_order))
+        items = self._sort_tile_items(shelves) + self._sort_tile_items(self._home_folder_items()) + loose
+        return self._apply_custom_sort_items(items) if self._sort_by == "custom" else items
 
     def _folder_sort_settings_key(self, folder_path: str) -> str:
         return f"folder_sort/{folder_path}"
@@ -2762,7 +2774,7 @@ class BookshelfView(QWidget):
         shared = sorted(set.intersection(*have), key=str.lower)
         if len(comic_ids) == 1:
             comic = self._library.get_comic_by_id(comic_ids[0])
-            title = (comic.title or Path(comic.file_path).stem) if comic else "Tags"
+            title = (comic_name(comic)) if comic else "Tags"
         else:
             title = f"{len(comic_ids)} comics"
         dlg = TagDialog(title, self._library.get_tag_counts(), shared, self)
@@ -2910,8 +2922,7 @@ class BookshelfView(QWidget):
             items, _ = self._folder_grid_items()
             return [_grid_item_key(c) for c in self._filter_comics(items)]
         shelves = [s for s in self._library.get_shelves() if s.kind == "manual"]
-        folders = self._home_folder_items()
-        return [_grid_item_key(i) for i in shelves + folders]
+        return [_grid_item_key(i) for i in self._home_items(shelves)]
 
     def _resolve_batch_comic_ids(self) -> list[int]:
         """Expand comic, folder, and bookshelf selections into comic ids."""
@@ -2925,7 +2936,7 @@ class BookshelfView(QWidget):
                     self._current_shelf_id, folder_path
                 )
             else:
-                comics = self._library.get_unsorted_comics_in_folder(folder_path)
+                comics = self._library.get_comics_below(folder_path)
             for comic in comics:
                 ids.add(comic.id)
         return list(ids)
@@ -3234,10 +3245,9 @@ class BookshelfView(QWidget):
         return cols
 
     def _folder_grid_items(self) -> tuple[list, str]:
-        """Build the flat tile list for the current folder view.
+        """The tiles of the current folder: its subfolders, then its own comics.
 
-        Series issues and loose comics are shown together as individual tiles;
-        a 'chapter' sort keeps each detected series contiguous and in issue order.
+        A 'chapter' sort keeps each detected series contiguous and in issue order.
         """
         folder_path = self._current_folder
         assert folder_path is not None
@@ -3254,11 +3264,13 @@ class BookshelfView(QWidget):
                 folder_path, sort_by=self._sort_by, order=self._sort_order
             )
 
+        folders = [] if self._current_shelf_id is not None else self._sort_tile_items(self._subfolders(folder_path))
+        items = folders + comics
         if self._sort_by == "custom":
-            comics = self._apply_custom_sort_items(comics)
+            items = self._apply_custom_sort_items(items)
 
-        self._folder_comic_ids = [c.id for c in comics]
-        return comics, "No comics found in this folder."
+        self._folder_comic_ids = [c.id for c in items if not isinstance(c, Folder)]
+        return items, "No comics found in this folder."
 
     def displayed_comic_order(self) -> list[int]:
         """Comic IDs in the exact order currently shown in the grid.
@@ -3428,11 +3440,7 @@ class BookshelfView(QWidget):
             shelves = [s for s in self._library.get_shelves() if s.kind == "manual"]
             if self._status_filter:
                 shelves = [s for s in shelves if self._shelf_matches_filter(s.id)]
-            folders = self._home_folder_items()
-            if self._sort_by == "custom":
-                items = self._apply_custom_sort_items(shelves + folders)
-            else:
-                items = self._sort_tile_items(shelves) + self._sort_tile_items(folders)
+            items = self._home_items(shelves)
             empty_msg = "No comics here yet." if not self._status_filter else "Nothing matches this filter."
 
         self._grid_item_keys = [_grid_item_key(item) for item in items]
@@ -4021,9 +4029,7 @@ class BookshelfView(QWidget):
             return self._library.get_comics_in_shelf_for_folder(
                 self._current_shelf_id, folder_path
             )
-        if self._current_folder is None:
-            return self._library.get_unsorted_comics_in_folder(folder_path)
-        return self._library.get_comics_in_folder(folder_path)
+        return self._library.get_comics_below(folder_path)
 
     def _known_folder_paths(self, shelf_ids: list[int] | None = None) -> set[str]:
         """Distinct parent_dir paths visible for the current batch context."""
@@ -4050,9 +4056,8 @@ class BookshelfView(QWidget):
         known = self._known_folder_paths(shelf_ids)
         expanded: set[str] = set()
         for root in root_paths:
-            root_norm = root.rstrip("/") or root
             for path in known:
-                if path == root_norm or path.startswith(root_norm + "/"):
+                if is_inside(path, root):
                     expanded.add(path)
         return sorted(expanded)
 
@@ -4067,7 +4072,9 @@ class BookshelfView(QWidget):
                 ):
                     by_id[comic.id] = comic
             return list(by_id.values())
-        return self._comics_for_folder_menu(folder_path)
+        if self._current_shelf_id is not None or self._show_hidden_mode:
+            return self._comics_for_folder_menu(folder_path)
+        return self._library.get_comics_in_folder(folder_path)
 
     def _show_multi_shelf_series_menu(
         self, shelf_ids: list[int], gx: int, gy: int
@@ -4431,7 +4438,7 @@ class BookshelfView(QWidget):
         self._library.set_folder_cover(folder_path, comic.cover_path)
         self._nav_transition(self._repopulate)
         folder_name = Path(folder_path).name
-        comic_name = comic.title or Path(comic.file_path).stem
+        comic_name = comic_name(comic)
         self.window().statusBar().showMessage(
             f"Folder “{folder_name}” now uses the cover from “{comic_name}”",
             4000,
@@ -4909,7 +4916,7 @@ class BookshelfView(QWidget):
         for c in self._library.get_comics_in_folder(folder_path):
             if c.cover_path:
                 return c.cover_path
-        return None
+        return next((f.cover_path for f in self._library.get_subfolders(folder_path) if f.cover_path), None)
 
     def _current_scope_parts(self) -> list:
         """Identify the bookshelf view the user is looking at right now."""

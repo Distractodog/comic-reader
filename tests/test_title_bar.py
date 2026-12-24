@@ -5,7 +5,7 @@ from pathlib import Path
 import test_tags_and_mcp as base
 from PyQt6.QtCore import QPoint
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QVBoxLayout, QWidget
 import title_bar
 from main_window import MainWindow
 
@@ -30,6 +30,36 @@ class Parts(unittest.TestCase):
             self.assertEqual((bar.part_at(200, 32), bar.part_at(-1, 5)), ("", ""))
         bar.back.hide()         # nothing to go back to: more room to drag
         self.assertEqual(bar.part_at(10, 16), "bar")
+
+
+    def test_in_full_screen_it_comes_with_the_pointer_at_the_top(self):
+        window = QWidget()
+        self.addCleanup(window.deleteLater)
+        column = QVBoxLayout(window)
+        bar = title_bar.TitleBar(window)
+        column.addWidget(bar)
+        window.resize(900, 300)
+        window.show()
+        window.activateWindow()
+        bar.set_floating(True)
+        base.spin(0.2)
+        self.assertFalse(bar.isVisible())
+        at = lambda x, y: bar.follow(window.mapToGlobal(QPoint(x, y)))
+        bar._watch.stop()       # the real pointer is somewhere else
+        at(300, 20)
+        self.assertFalse(bar._out)
+        at(300, 0)
+        base.spin(0.4)
+        self.assertEqual((bar.isVisible(), bar.geometry().getRect()), (True, (0, 0, 900, title_bar.HEIGHT)))
+        self.assertEqual((bar.part_at(899, 0), bar.part_at(300, 16)), ("close", ""))
+        at(300, 20)
+        self.assertTrue(bar._out)
+        at(300, 60)
+        base.spin(0.4)
+        self.assertFalse(bar.isVisible())
+        bar.set_floating(False)
+        self.assertTrue(bar.isVisible())
+        self.assertEqual(bar.part_at(300, 16), "bar")
 
 
 class InTheWindow(unittest.TestCase):

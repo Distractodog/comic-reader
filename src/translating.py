@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBox
 
 import themes
 from archive_handler import open_comic
-from library import Library, _default_db_path, natural_key
+from library import Library, _default_db_path, comic_name, natural_key
 from library_scanner import _cloud_only, _probe, _write_cover
 from long_paths import on_disk, shown
 
@@ -210,7 +210,7 @@ class Translator(QObject):
             while name.lower() in taken:
                 n += 1
                 name = _free(inbox, f"{stem} {n}", inbox / "Done", outbox, problems).name
-            job = {"comic": comic_id, "title": comic.title or stem, "source": str(source),
+            job = {"comic": comic_id, "title": comic_name(comic), "source": str(source),
                    "name": name, "pages": comic.page_count, "state": "copying"}
             self.jobs.append(job)
             sent += 1

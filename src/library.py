@@ -134,6 +134,22 @@ def _default_db_path() -> Path:
     return base / "library.db"
 
 
+# The name a comic goes by. As in Cover that is its file name; the title stored
+# inside the file only when Settings asks for it.
+stored_titles = False
+
+
+def comic_name(comic) -> str:
+    """The name shown for a comic (or a bookmark's comic), and the one it is sorted by."""
+    return (stored_titles and comic.title) or Path(comic.file_path).stem
+
+
+def is_inside(path: str, folder: str) -> bool:
+    """True for the folder itself and everything below it."""
+    sep = "\\" if "\\" in folder else "/"
+    return path == folder or path.startswith(folder.rstrip(sep) + sep)
+
+
 def _parent_dir(file_path: str) -> str:
     """The immediate parent directory of a comic file — how the folder grid groups."""
     return str(Path(file_path).parent)
@@ -249,7 +265,7 @@ def natural_key(text: str) -> tuple:
 def _sort_comics(comics: list, sort_by: str, order: str) -> list:
     reverse = order.lower() == "desc"
     if sort_by == "title":
-        return sorted(comics, key=lambda c: natural_key(c.title or Path(c.file_path).stem), reverse=reverse)
+        return sorted(comics, key=lambda c: natural_key(comic_name(c)), reverse=reverse)
     if sort_by == "date_added":
         return sorted(comics, key=lambda c: c.date_added or "", reverse=reverse)
     if sort_by == "last_read":
@@ -260,7 +276,7 @@ def _sort_comics(comics: list, sort_by: str, order: str) -> list:
         return list(reversed(ordered)) if reverse else ordered
     if sort_by == "custom":
         return list(comics)
-    return sorted(comics, key=lambda c: natural_key(c.title or Path(c.file_path).stem))
+    return sorted(comics, key=lambda c: natural_key(comic_name(c)))
 
 
 def apply_custom_display_order(comics: list[Comic], order_ids: list[int]) -> list[Comic]:
@@ -270,7 +286,7 @@ def apply_custom_display_order(comics: list[Comic], order_ids: list[int]) -> lis
         comics,
         order_keys,
         key_fn=lambda c: f"comic:{c.id}",
-        label_fn=lambda c: c.title or Path(c.file_path).stem,
+        label_fn=comic_name,
     )
 
 
@@ -1217,11 +1233,10 @@ class Library:
             )
 
     def hide_folder(self, folder_path: str) -> None:
-        """Hide every comic currently in a folder. Files are left on disk."""
+        """Hide every comic in a folder and its subfolders. Files are left on disk."""
+        ids = [(c.id,) for c in self.get_all_comics() if is_inside(_parent_dir(c.file_path), folder_path)]
         with self.transaction() as cur:
-            cur.execute(
-                "UPDATE comics SET hidden = 1 WHERE parent_dir = ?", (folder_path,)
-            )
+            cur.executemany("UPDATE comics SET hidden = 1 WHERE id = ?", ids)
 
     def rename_folder(self, folder_path: str, new_name: str) -> str:
         """Rename a folder on disk and update every comic path in the library."""
@@ -1658,8 +1673,13 @@ class Library:
             sort_by = "title"
         like = f"%{query}%"
 
-        all_folders = self.get_folders()
-        matching_folders = [f for f in all_folders if query.lower() in f.name.lower()]
+        matching_folders = []
+        level: list[str | None] = [None]
+        everything = self.get_all_comics()
+        while level:
+            folders = [f for path in level for f in self.get_subfolders(path, everything)]
+            matching_folders += [f for f in folders if query.lower() in f.name.lower()]
+            level = [f.path for f in folders]
         matching_folder_paths = {f.path for f in matching_folders}
 
         meta_rows = self._conn.execute(
@@ -1759,7 +1779,7 @@ class Library:
         ).fetchone()
         if row is None or row["kind"] != "manual":
             return 0
-        comics = self.get_comics_in_folder(folder_path)
+        comics = self.get_comics_below(folder_path)
         if not comics:
             return 0
         with self.transaction() as cur:
@@ -1889,6 +1909,72 @@ class Library:
             if seen[parent].cover_path is None and c.cover_path:
                 seen[parent].cover_path = c.cover_path
         return sorted(seen.values(), key=lambda f: f.name.lower())
+
+    # ----- The folder tree, as it is on the disk -----
+
+    def library_roots(self) -> list[str]:
+        """The folders the library was made from, without those inside another one."""
+        found = set()
+        for row in self._conn.execute(
+            "SELECT DISTINCT source_folder, parent_dir FROM comics WHERE hidden = 0"
+        ):
+            source = str(Path(row["source_folder"])) if row["source_folder"] else ""
+            inside = source and is_inside(row["parent_dir"], source)
+            found.add(source if inside else row["parent_dir"])
+        roots: list[str] = []
+        for path in sorted(found, key=len):
+            if not any(is_inside(path, root) for root in roots):
+                roots.append(path)
+        return sorted(roots, key=natural_key)
+
+    def home_folder(self) -> str | None:
+        """The one folder whose contents the Library page shows, or None when
+        there are several: then each of them is a tile of its own."""
+        roots = self.library_roots()
+        return roots[0] if len(roots) == 1 else None
+
+    def parent_in_tree(self, folder_path: str) -> str | None:
+        """The folder a step up, or None when that is the Library page."""
+        roots = self.library_roots()
+        parent = str(Path(folder_path).parent)
+        if folder_path in roots or not any(is_inside(parent, root) for root in roots):
+            return None
+        return None if roots == [parent] else parent
+
+    def get_subfolders(self, folder_path: str | None, comics: list[Comic] | None = None) -> list[Folder]:
+        """The folders directly in *folder_path* (None: the Library page) that hold
+        comics at any depth. Only *comics* count, by default all that are on no shelf."""
+        if comics is None:
+            comics = self.get_unsorted_comics()
+        roots = self.library_roots() if folder_path is None else []
+        if len(roots) == 1:
+            folder_path, roots = roots[0], []
+        overrides = self._folder_cover_overrides()
+        held: dict[str, list[tuple[Comic, tuple]]] = {}
+        for comic in comics:
+            parent = _parent_dir(comic.file_path)
+            if folder_path is None:
+                child = next((root for root in roots if is_inside(parent, root)), None)
+            elif parent != folder_path and is_inside(parent, folder_path):
+                child = str(Path(folder_path, Path(parent).relative_to(folder_path).parts[0]))
+            else:
+                child = None
+            if child is not None:
+                rest = Path(comic.file_path).relative_to(child).parts
+                held.setdefault(child, []).append((comic, (len(rest), [natural_key(r) for r in rest])))
+        folders = []
+        for path, inside in held.items():
+            inside.sort(key=lambda pair: pair[1])       # its own comics first, then the deeper ones
+            folders.append(Folder(
+                path=path, name=Path(path).name or path, comic_count=len(inside),
+                cover_path=overrides.get(path) or next((c.cover_path for c, _ in inside if c.cover_path), None),
+                read_count=sum(c.read_status == "read" for c, _ in inside),
+            ))
+        return sorted(folders, key=lambda f: natural_key(f.name))
+
+    def get_comics_below(self, folder_path: str) -> list[Comic]:
+        """Every comic in a folder and its subfolders that is on no shelf."""
+        return [c for c in self.get_unsorted_comics() if is_inside(_parent_dir(c.file_path), folder_path)]
 
     def get_unsorted_comics_in_folder(
         self, folder_path: str, *, sort_by: str = "title", order: str = "asc"

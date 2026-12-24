@@ -33,6 +33,8 @@ IMAGE_BRIGHTNESS = "reading/brightness"     # float 0.1 to 1
 IMAGE_NIGHT = "reading/night_filter"        # bool
 WEBTOON_WIDTH = "reading/webtoon_width"     # int — webtoon page width %% (100/80/.../30)
 
+STORED_TITLES = "library/stored_titles"     # bool — names from inside the files, not the file names
+
 EBOOK_FONT_PT = "ebook_font_pt"             # int (pre-existing key)
 EBOOK_FONT_FAMILY = "ebook/font_family"     # str ('' = app default)
 
@@ -56,6 +58,7 @@ _DEFAULTS = {
     IMAGE_QUALITY: "best",
     IMAGE_BRIGHTNESS: 1.0,
     IMAGE_NIGHT: False,
+    STORED_TITLES: False,
     EBOOK_FONT_PT: 19,
     EBOOK_FONT_FAMILY: "",
 }
