@@ -22,11 +22,13 @@ from PIL import Image  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 import main  # noqa: E402
+import prefs  # noqa: E402
 from library import Library, _default_db_path  # noqa: E402
 from library_scanner import LibraryScanner  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 main.prepare(app)
+prefs.set_value(prefs.AUTO_REFRESH, False)      # else it adds the comics a test makes for itself
 COMICS = Path(HOME.name, "Comics")
 NAMES = ["Alpha 1", "Alpha 2", "Beta [Group] 日本", "Gamma"]
 

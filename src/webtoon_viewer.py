@@ -114,7 +114,6 @@ class WebtoonViewer(QScrollArea):
         super().__init__(parent)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setStyleSheet("background-color: #000000; border: none;")
         self.setWidgetResizable(True)
 
         self.viewport().setMouseTracking(True)
@@ -128,11 +127,11 @@ class WebtoonViewer(QScrollArea):
         self._width_fraction: float = 1.0
 
         self._content = QWidget()
-        self._content.setStyleSheet("background-color: #000000;")
         self._layout = QVBoxLayout(self._content)
         self._layout.setSpacing(0)  # pages sit flush — no seam line between images
         self._layout.setContentsMargins(0, 0, 0, 0)
         self.setWidget(self._content)
+        self.set_ground(QColor("#000000"))
 
         self._labels: list[QLabel] = []
         self._tops: list[int] = []  # cached y of each label top — avoids O(n) layout queries
@@ -174,6 +173,11 @@ class WebtoonViewer(QScrollArea):
         self._smooth_wheel = SmoothWheelScroller(self)
 
     # ----- Event filter for mouse tracking -----
+
+    def set_ground(self, colour: QColor) -> None:
+        """The colour beside the pages."""
+        self.setStyleSheet(f"background-color: {colour.name()}; border: none;")
+        self._content.setStyleSheet(f"background-color: {colour.name()};")
 
     def eventFilter(self, obj, event):
         if obj is self.viewport():

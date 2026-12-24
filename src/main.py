@@ -1,5 +1,6 @@
 """Entry point: launches the comic book reader application."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFontDatabase, QIcon
 from PyQt6.QtWidgets import QApplication
 
-from app_info import APP_DISPLAY_NAME, APP_INTERNAL_NAME, APP_ORGANIZATION
+from app_info import APP_DISPLAY_NAME, APP_INTERNAL_NAME, APP_ORGANIZATION, app_settings
 from macos_app_name import apply_macos_app_name
 from main_window import MainWindow
 from themes import DARK, AppStyle, app_stylesheet, dress_window, ui_font
@@ -97,7 +98,10 @@ def main():
     if len(sys.argv) > 1:
         window.load_file(sys.argv[1])
 
-    sys.exit(app.exec())
+    code = app.exec()
+    # Everything is saved and closed by now. Python's own clearing up can crash in Qt.
+    app_settings().sync()
+    os._exit(code)
 
 
 if __name__ == "__main__":

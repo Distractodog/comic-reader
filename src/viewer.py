@@ -45,15 +45,16 @@ class ReadingMode(Enum):
 
 
 def make_spread_pixmap_from_images(
-    img1: QImage | None, img2: QImage | None, rtl: bool = False
+    img1: QImage | None, img2: QImage | None, rtl: bool = False, stacked: bool = False,
+    ground=Qt.GlobalColor.black,
 ) -> QPixmap:
     """Compose two pre-decoded pages — the slow decode already happened off-thread."""
     pix1 = QPixmap.fromImage(img1) if img1 is not None and not img1.isNull() else QPixmap()
     pix2 = QPixmap.fromImage(img2) if img2 is not None and not img2.isNull() else QPixmap()
-    return _compose_spread(pix1, pix2, rtl)
+    return _compose_spread(pix1, pix2, rtl, stacked, ground)
 
 
-def _compose_spread(pix1: QPixmap, pix2: QPixmap, rtl: bool) -> QPixmap:
+def _compose_spread(pix1: QPixmap, pix2: QPixmap, rtl: bool, stacked: bool, ground) -> QPixmap:
     if pix1.isNull():
         return pix2
     if pix2.isNull():
@@ -61,12 +62,17 @@ def _compose_spread(pix1: QPixmap, pix2: QPixmap, rtl: bool) -> QPixmap:
 
     w = pix1.width() + pix2.width()
     h = max(pix1.height(), pix2.height())
+    if stacked:
+        w, h = max(pix1.width(), pix2.width()), pix1.height() + pix2.height()
 
     combined = QPixmap(w, h)
-    combined.fill(Qt.GlobalColor.black)
+    combined.fill(ground)
 
     painter = QPainter(combined)
-    if rtl:
+    if stacked:
+        painter.drawPixmap((w - pix1.width()) // 2, 0, pix1)
+        painter.drawPixmap((w - pix2.width()) // 2, pix1.height(), pix2)
+    elif rtl:
         painter.drawPixmap(0, (h - pix2.height()) // 2, pix2)
         painter.drawPixmap(pix2.width(), (h - pix1.height()) // 2, pix1)
     else:
@@ -139,8 +145,7 @@ class ComicViewer(QGraphicsView):
 
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self.setBackgroundBrush(Qt.GlobalColor.black)
-        self.setStyleSheet("background-color: #000000; border: none;")
+        self.set_ground(QColor("#000000"))
 
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -488,6 +493,11 @@ class ComicViewer(QGraphicsView):
         if self._has_image:
             self._show_pointer()
         super().mouseMoveEvent(event)
+
+    def set_ground(self, colour: QColor) -> None:
+        """The colour around the page."""
+        self.setBackgroundBrush(colour)
+        self.setStyleSheet(f"background-color: {colour.name()}; border: none;")
 
     def turn(self, step: int, at_end: bool = False) -> None:
         self._land_at_end = at_end

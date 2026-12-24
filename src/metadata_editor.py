@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
+import library
 from library import Comic
 
 
@@ -87,6 +88,13 @@ class MetadataDialog(QDialog):
             self._manga_check.setTristate(True)
             self._manga_check.setCheckState(Qt.CheckState.PartiallyChecked)
         layout.addRow(self._manga_check)
+
+        if not library.stored_titles:
+            hint = QLabel("The library shows file names. To see titles there, turn on "
+                          "“Use the titles stored inside comics” in Settings.")
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color: rgba(255,255,255,0.45); font-size: 11px;")
+            layout.addRow(hint)
 
         if n > 1:
             note = QLabel(f"Filled fields apply to all {n} comics.\nLeave blank to keep existing values.")

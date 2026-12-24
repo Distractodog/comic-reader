@@ -33,6 +33,15 @@ IMAGE_BRIGHTNESS = "reading/brightness"     # float 0.1 to 1
 IMAGE_NIGHT = "reading/night_filter"        # bool
 WEBTOON_WIDTH = "reading/webtoon_width"     # int — webtoon page width %% (100/80/.../30)
 
+PAGE_GROUND = "reading/page_background"     # 'white' | 'black'
+SMART_LAYOUT = "reading/smart_layout"       # bool — wide pages stand alone in two-page mode
+TRIM_BORDERS = "reading/trim_borders"       # bool — cut off empty page margins
+STACK_PAGES = "reading/stack_pages"         # bool — two pages one above the other
+KEEP_AWAKE = "reading/keep_awake"           # bool — the screen stays on
+FOLDERS_FIRST = "library/folders_first"     # bool
+SMART_NAMES = "library/smart_names"         # bool — only the important part of a name
+AUTO_REFRESH = "library/auto_refresh"       # bool — look for new comics by itself
+SHOW_HIDDEN = "library/show_hidden"         # bool
 STORED_TITLES = "library/stored_titles"     # bool — names from inside the files, not the file names
 
 EBOOK_FONT_PT = "ebook_font_pt"             # int (pre-existing key)
@@ -58,6 +67,15 @@ _DEFAULTS = {
     IMAGE_QUALITY: "best",
     IMAGE_BRIGHTNESS: 1.0,
     IMAGE_NIGHT: False,
+    PAGE_GROUND: "black",
+    SMART_LAYOUT: True,
+    TRIM_BORDERS: False,
+    STACK_PAGES: False,
+    KEEP_AWAKE: False,
+    FOLDERS_FIRST: False,
+    SMART_NAMES: True,
+    AUTO_REFRESH: True,
+    SHOW_HIDDEN: False,
     STORED_TITLES: False,
     EBOOK_FONT_PT: 19,
     EBOOK_FONT_FAMILY: "",

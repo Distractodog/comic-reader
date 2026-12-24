@@ -11,7 +11,7 @@ from __future__ import annotations
 import ctypes
 import sys
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, QVariantAnimation, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QEvent, QPoint, QRect, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QColor, QCursor, QFont, QGuiApplication, QPainter
 from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
@@ -120,6 +120,10 @@ class TitleBar(QWidget):
         self._watch = QTimer(self)
         self._watch.setInterval(motion.TITLE_WATCH_MS)
         self._watch.timeout.connect(lambda: self.follow(QCursor.pos()))
+        self._come = QTimer(self, singleShot=True, interval=motion.TITLE_REST_MS)
+        self._come.timeout.connect(lambda: self._move_out(True))
+        self._go = QTimer(self, singleShot=True, interval=motion.TITLE_STAY_MS)
+        self._go.timeout.connect(lambda: self._move_out(False))
         self._slide = QVariantAnimation(self)
         self._slide.valueChanged.connect(lambda y: self.move(0, round(y)))
         self._slide.finished.connect(lambda: self.setVisible(self._out or not self._floating))
@@ -144,6 +148,9 @@ class TitleBar(QWidget):
             return
         self._floating, self._out = on, False
         self._slide.stop()
+        self._come.stop()
+        self._go.stop()
+        self.full.setVisible(not on)        # the middle one of the window buttons does that here
         column = self.parentWidget().layout()
         if on:
             column.removeWidget(self)
@@ -160,19 +167,29 @@ class TitleBar(QWidget):
         window = self.window()
         spot = window.mapFromGlobal(pointer)
         here = window.isActiveWindow() and 0 <= spot.x() < window.width() and spot.y() >= 0
-        room = HEIGHT if self._out else motion.TITLE_EDGE
-        out = bool(here and spot.y() < room) or bool(self._out and self._held)
-        if out != self._out:
-            self._out = out
-            self.setGeometry(0, self.y(), window.width(), HEIGHT)
-            self.show()
-            self.raise_()
-            self._slide.stop()
-            self._slide.setStartValue(float(self.y()))
-            self._slide.setEndValue(0.0 if out else float(-HEIGHT))
-            self._slide.setDuration(motion.TITLE_IN_MS if out else motion.TITLE_OUT_MS)
-            self._slide.setEasingCurve(motion.settle())
-            self._slide.start()
+        if not self._out:
+            self._go.stop()
+            at_edge = here and spot.y() < motion.TITLE_EDGE
+            if not at_edge:
+                self._come.stop()
+            elif not self._come.isActive():
+                self._come.start()
+        elif (here and spot.y() < HEIGHT) or self._held:
+            self._go.stop()
+        elif not self._go.isActive():
+            self._go.start()
+
+    def _move_out(self, out: bool) -> None:
+        self._out = out
+        self.setGeometry(0, self.y(), self.window().width(), HEIGHT)
+        self.show()
+        self.raise_()
+        self._slide.stop()
+        self._slide.setStartValue(float(self.y()))
+        self._slide.setEndValue(0.0 if out else float(-HEIGHT))
+        self._slide.setDuration(motion.TITLE_IN_MS if out else motion.TITLE_OUT_MS)
+        self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide.start()
 
     # ----- the look -----
 
@@ -197,7 +214,7 @@ class TitleBar(QWidget):
         """Windows' own signs and colours, measured from Cover."""
         dark = QColor(c["text"]).lightness() > 127
         signs = {"minimize": 0xE921, "close": 0xE8BB,
-                 "maximize": 0xE923 if self._floating or self.window().isMaximized() else 0xE922}
+                 "maximize": 0xE73F if self._floating else 0xE923 if self.window().isMaximized() else 0xE922}
         font = QFont("Segoe Fluent Icons" if windows_has_font("SegoeIcons.ttf") else "Segoe MDL2 Assets")
         font.setPixelSize(10)
         painter.setFont(font)

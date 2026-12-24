@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import names
 from long_paths import on_disk, shown
 
 
@@ -137,11 +138,22 @@ def _default_db_path() -> Path:
 # The name a comic goes by. As in Cover that is its file name; the title stored
 # inside the file only when Settings asks for it.
 stored_titles = False
+smart_names = True          # only the important part of a file's or folder's name
+show_hidden = False         # hidden comics stay in the library, pale
 
 
 def comic_name(comic) -> str:
     """The name shown for a comic (or a bookmark's comic), and the one it is sorted by."""
-    return (stored_titles and comic.title) or Path(comic.file_path).stem
+    if stored_titles and comic.title:
+        return comic.title
+    stem = Path(comic.file_path).stem
+    return names.clean(stem) if smart_names else stem
+
+
+def folder_name(path: str) -> str:
+    """The name shown for a folder."""
+    name = Path(path).name or path
+    return names.clean(name) if smart_names else name
 
 
 def is_inside(path: str, folder: str) -> bool:
@@ -540,6 +552,7 @@ class Library:
     def __init__(self, db_path: Path | str | None = None):
         if db_path is None:
             db_path = _default_db_path()
+        self.gone: set[int] = set()     # comics whose file is no longer on the disk
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode = WAL")
@@ -1876,13 +1889,13 @@ class Library:
             sort_by = "title"
         rows = self._conn.execute(
             "SELECT c.* FROM comics c"
-            " WHERE c.hidden = 0 AND c.id NOT IN ("
+            f" WHERE c.hidden <= {int(show_hidden)} AND c.id NOT IN ("
             "   SELECT cs.comic_id FROM comic_shelves cs"
             "   JOIN shelves s ON cs.shelf_id = s.id"
             "   WHERE s.kind = 'manual'"
             " )"
         ).fetchall()
-        return _sort_comics([_row_to_comic(r) for r in rows], sort_by, order)
+        return _sort_comics([_row_to_comic(r) for r in rows if r["id"] not in self.gone], sort_by, order)
 
     def get_unsorted_folders(self) -> list[Folder]:
         """Folders that still hold unsorted comics, counted by unsorted comics only.
@@ -1916,7 +1929,7 @@ class Library:
         """The folders the library was made from, without those inside another one."""
         found = set()
         for row in self._conn.execute(
-            "SELECT DISTINCT source_folder, parent_dir FROM comics WHERE hidden = 0"
+            "SELECT DISTINCT source_folder, parent_dir FROM comics WHERE hidden <= " + str(int(show_hidden))
         ):
             source = str(Path(row["source_folder"])) if row["source_folder"] else ""
             inside = source and is_inside(row["parent_dir"], source)
@@ -1966,7 +1979,7 @@ class Library:
         for path, inside in held.items():
             inside.sort(key=lambda pair: pair[1])       # its own comics first, then the deeper ones
             folders.append(Folder(
-                path=path, name=Path(path).name or path, comic_count=len(inside),
+                path=path, name=folder_name(path), comic_count=len(inside),
                 cover_path=overrides.get(path) or next((c.cover_path for c, _ in inside if c.cover_path), None),
                 read_count=sum(c.read_status == "read" for c, _ in inside),
             ))
@@ -1984,14 +1997,14 @@ class Library:
             sort_by = "title"
         rows = self._conn.execute(
             "SELECT c.* FROM comics c"
-            " WHERE c.hidden = 0 AND c.parent_dir = ? AND c.id NOT IN ("
+            f" WHERE c.hidden <= {int(show_hidden)} AND c.parent_dir = ? AND c.id NOT IN ("
             "   SELECT cs.comic_id FROM comic_shelves cs"
             "   JOIN shelves s ON cs.shelf_id = s.id"
             "   WHERE s.kind = 'manual'"
             " )",
             (folder_path,),
         ).fetchall()
-        return _sort_comics([_row_to_comic(r) for r in rows], sort_by, order)
+        return _sort_comics([_row_to_comic(r) for r in rows if r["id"] not in self.gone], sort_by, order)
 
     def last_read_comic(self) -> Comic | None:
         """The comic opened most recently: its cover is the library's background."""

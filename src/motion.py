@@ -65,11 +65,28 @@ BAR_DIM_IN_MS = 150     # linear, page and rail together
 BAR_DIM_OUT_MS = 300
 RAIL_FADE_OUT_MS = 190
 
-# Full screen: the title bar comes when the pointer is at the top edge.
-TITLE_EDGE = 2          # px from the edge
+# Full screen: the title bar comes when the pointer rests at the top edge.
+TITLE_EDGE = 4          # px from the edge
 TITLE_WATCH_MS = 40
-TITLE_IN_MS = 167
-TITLE_OUT_MS = 167
+TITLE_REST_MS = 180     # with the watch, about 200
+TITLE_IN_MS = 230
+TITLE_STAY_MS = 1080    # after the pointer has left it
+TITLE_OUT_MS = 180
+
+MENU_MS = 290           # the list of a dropdown in Settings
+LIST_MS = 240           # the other menus
+PANEL_WAIT_MS = 110     # image settings: after the click, then the fade
+PANEL_IN_MS = 90
+PANEL_OUT_MS = 140
+
+# Settings: the old page goes, the words come up; and from one part to the next.
+SETTINGS_OLD_MS = 117
+SETTINGS_WAIT_MS = 250
+SETTINGS_IN_MS = 260
+SETTINGS_WAY = 140
+TAB_SWAP_MS = 163
+TAB_IN_MS = 420
+TAB_WAY = 18
 
 POINTER_HIDE_MS = 2700
 SCROLLBAR_HIDE_MS = 2100

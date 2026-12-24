@@ -54,6 +54,48 @@ def decode(data: bytes) -> QImage:
     return image
 
 
+trim = False        # cut off empty margins, as chosen in Settings
+_EDGE = 14          # how much an empty margin may differ from its colour, of 255
+_MOST = 0.25        # never take more than this from one side
+
+
+def trim_borders(image: QImage) -> QImage:
+    """The page without margins of a single colour around it."""
+    small = image.scaled(200, 300).convertToFormat(QImage.Format.Format_Grayscale8)
+    w, h, step = small.width(), small.height(), small.bytesPerLine()
+    bits = small.constBits()
+    bits.setsize(step * h)
+    data = bytes(bits)
+    ground = sorted((data[0], data[w - 1], data[step * (h - 1)], data[step * (h - 1) + w - 1]))[1]
+
+    def empty(line: bytes) -> bool:
+        return min(line) >= ground - _EDGE and max(line) <= ground + _EDGE
+
+    if all(empty(data[y * step:y * step + w]) for y in range(h)):
+        return image            # an empty page has no margins
+    rows = [data[y * step:y * step + w] for y in range(h)]
+    columns = [data[x:step * h:step] for x in range(w)]
+
+    def margin(lines) -> float:
+        most = int(len(lines) * _MOST)
+        n = 0
+        while n < most and empty(lines[n]):
+            n += 1
+        return max(0, n - 1) / len(lines)       # a line of the margin stays
+
+    left, right, top, bottom = margin(columns), margin(columns[::-1]), margin(rows), margin(rows[::-1])
+    if max(left, right, top, bottom) < 0.01:
+        return image
+    x, y = round(left * image.width()), round(top * image.height())
+    return image.copy(x, y, round((1 - right) * image.width()) - x, round((1 - bottom) * image.height()) - y)
+
+
+def decode_page(data: bytes) -> QImage:
+    """A page for reading, as Settings wants it."""
+    image = decode(data)
+    return trim_borders(image) if trim and not image.isNull() else image
+
+
 def page_size(data: bytes) -> tuple[int, int]:
     """A page's width and height, from the start of the file."""
     with Image.open(io.BytesIO(data)) as page:
@@ -137,7 +179,7 @@ class PagePreloader(QThread):
                 if 0 <= idx < page_count and not self._cache.ready(idx):
                     try:
                         data = self._reader.get_page_bytes(idx)
-                        img = decode(data)
+                        img = decode_page(data)
                     except Exception:
                         img = QImage()
                     did_work = True

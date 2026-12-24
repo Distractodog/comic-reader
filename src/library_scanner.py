@@ -105,6 +105,63 @@ class CoverMender(QThread):
             self.mended.emit()
 
 
+class LibraryRefresher(QThread):
+    """Keeps the library like the folders on the disk, without a word: new comics
+    come in, renamed ones keep their tags, and those whose file is gone are not shown."""
+    changed = pyqtSignal()
+
+    def __init__(self, library: Library, parent=None):
+        super().__init__(parent)
+        self._library = library
+        self.reading_defaults: ReadingSettings | None = None
+        self._scanner: LibraryScanner | None = None
+        self.last = 0.0             # when it last ran
+
+    def stop(self) -> None:
+        self.requestInterruption()
+        if self._scanner is not None:
+            self._scanner.cancel()
+        self.wait()
+
+    def run(self) -> None:
+        self.last = time.monotonic()
+        moved = self._library.follow_renamed_files()
+        if self._find_gone() or moved:
+            self.changed.emit()
+        for folder in self._library.library_roots():
+            if self.isInterruptionRequested():
+                return
+            if not Path(on_disk(folder)).is_dir():
+                continue
+            self._scanner = scanner = LibraryScanner(
+                self._library, folder=Path(folder), reading_defaults=self.reading_defaults)
+            scanner.only_new = True
+            told = [time.monotonic(), 0]
+
+            def one_more(_comic_id: int) -> None:
+                told[1] += 1
+                if time.monotonic() - told[0] > 4:
+                    told[:] = [time.monotonic(), 0]
+                    self.changed.emit()
+
+            scanner.comic_added.connect(one_more)
+            scanner.run()
+            if told[1]:
+                self.changed.emit()
+
+    def _find_gone(self) -> bool:
+        there: dict[str, bool] = {}
+        gone = set()
+        for comic in self._library.get_all_comics():
+            source = comic.source_folder or str(Path(comic.file_path).parent)
+            if source not in there:         # a drive that is not plugged in is not a deleted comic
+                there[source] = Path(on_disk(source)).is_dir()
+            if there[source] and not Path(on_disk(comic.file_path)).exists():
+                gone.add(comic.id)
+        before, self._library.gone = self._library.gone, gone
+        return gone != before
+
+
 class LibraryScanner(QObject):
     progress = pyqtSignal(int, int, str)  # current, total, filename
     comic_added = pyqtSignal(int)         # comic_id
@@ -126,6 +183,7 @@ class LibraryScanner(QObject):
         if self._folder is None and not self._paths:
             raise ValueError("LibraryScanner requires folder or paths")
         self._cancelled = False
+        self.only_new = False       # leave the comics that are known alone
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -177,6 +235,8 @@ class LibraryScanner(QObject):
 
             if self._library.comic_exists(str(path)):
                 result.skipped += 1
+                if self.only_new:
+                    continue
                 existing = self._library.get_comic(str(path))
                 if existing and not self._unchanged(existing, path, size):
                     try:

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QPoint, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, Qt, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter
-from PyQt6.QtWidgets import QCheckBox, QLabel, QRadioButton, QSlider, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QLabel, QWidget
 
+import controls
+import motion
 import prefs
 import themes
 
@@ -50,62 +52,46 @@ class ImageSettings(QWidget):
     """The panel under the reader's button."""
 
     changed = pyqtSignal()
-    WIDTH, HEIGHT = 322, 359
+    WIDTH, HEIGHT = 322, 358
 
     def __init__(self, parent=None):
-        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        self.setObjectName("ImageSettings")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
         self.setFixedSize(self.WIDTH, self.HEIGHT)
-        c = themes.active()
-        self.setStyleSheet(
-            f"#ImageSettings {{ background: {c['input_bg']}; border: 1px solid {c['border']}; }}"
-            f"QLabel, QRadioButton, QCheckBox, QSlider {{ background: transparent; color: {c['text']}; }}"
-        )
-        column = QVBoxLayout(self)
-        column.setContentsMargins(12, 12, 12, 12)
-        column.setSpacing(8)
-
-        column.addWidget(self._heading("Quality"))
-        now = prefs.get_str(prefs.IMAGE_QUALITY)
-        self._about = QLabel()
+        self.setStyleSheet("background: transparent;")
+        self._label("Quality", 18, 17, 18)
+        self._about = self._label("", 12, 31, 102, 260)
+        self._about.setFixedHeight(34)
         self._about.setWordWrap(True)
-        self._about.setFont(themes.ui_font(12))
-        self._about.setMinimumHeight(36)
-        self._about.setStyleSheet(f"color: {c['text_secondary']}; background: transparent;")
+        self._about.setStyleSheet("color: #808080;")
         self.choices = {}
-        for key, words, about in QUALITIES:
-            choice = self.choices[key] = QRadioButton(words)
-            choice.setFont(themes.ui_font(14))
-            choice.setFixedHeight(28)
+        for i, (key, words, about) in enumerate(QUALITIES):
+            choice = self.choices[key] = controls.JoinedButton(words, i, i == len(QUALITIES) - 1, self)
+            choice.move(26 + 90 * i, 59)
             choice.toggled.connect(lambda on, k=key, a=about: on and self._choose(k, a))
-            column.addWidget(choice)
-        column.addWidget(self._about)
-        column.addSpacing(4)
-
-        column.addWidget(self._heading("Night mode"))
-        label = QLabel("Brightness")
-        label.setFont(themes.ui_font(14))
-        column.addWidget(label)
-        self.brightness = QSlider(Qt.Orientation.Horizontal)
+        self._label("Night mode", 18, 17, 166)
+        self._label("Brightness", 14, 25, 206)
+        self.brightness = controls.Slider(self)
+        self.brightness.setGeometry(33, 229, 256, 32)
         self.brightness.setRange(2, 20)         # steps of 0.05, from 0.1 to 1
         self.brightness.setValue(round(prefs.get_float(prefs.IMAGE_BRIGHTNESS) * 20))
-        self.brightness.valueChanged.connect(
-            lambda v: self._store(prefs.IMAGE_BRIGHTNESS, v / 20))
-        column.addWidget(self.brightness)
-        self.night = QCheckBox("Night filter")
-        self.night.setFont(themes.ui_font(14))
-        self.night.setFixedHeight(28)
-        self.night.setChecked(prefs.get_bool(prefs.IMAGE_NIGHT))
+        self.brightness.valueChanged.connect(lambda v: self._store(prefs.IMAGE_BRIGHTNESS, v / 20))
+        self._label("Night filter", 14, 25, 281)
+        self.night = controls.Switch(prefs.get_bool(prefs.IMAGE_NIGHT), self)
+        self.night.move(33, 308)
         self.night.toggled.connect(lambda on: self._store(prefs.IMAGE_NIGHT, on))
-        column.addWidget(self.night)
-        column.addStretch(1)
-        self.choices.get(now, self.choices["best"]).setChecked(True)
+        self.choices.get(prefs.get_str(prefs.IMAGE_QUALITY), self.choices["best"]).setChecked(True)
 
-    @staticmethod
-    def _heading(text: str) -> QLabel:
-        label = QLabel(text)
-        label.setFont(themes.ui_font(16, 600))
+        self._fade = QVariantAnimation(self)
+        self._fade.valueChanged.connect(lambda level: self.setWindowOpacity(level or 0.0))
+
+    def _label(self, text: str, px: int, x: int, y: int, width: int = 0) -> QLabel:
+        label = QLabel(text, self)
+        label.setFont(themes.ui_font(px))
+        label.setStyleSheet(f"color: {themes.active()['text']};")
+        label.move(x, y)
+        label.setFixedWidth(width or self.WIDTH - x)
         return label
 
     def _choose(self, key: str, about: str) -> None:
@@ -118,9 +104,54 @@ class ImageSettings(QWidget):
         self.changed.emit()
 
     def show_under(self, button: QWidget) -> None:
-        """Below the button, and never past the edge of the window."""
+        """Below the middle of the button, and never past the edge of the window."""
         window = button.window()
-        at = button.mapToGlobal(QPoint(0, button.height()))
-        right = window.mapToGlobal(QPoint(window.width(), 0)).x()
-        self.move(min(at.x(), right - self.WIDTH), at.y())
+        at = button.mapToGlobal(QPoint(button.width() // 2, button.height()))
+        left = window.mapToGlobal(QPoint(0, 0)).x()
+        x = max(left, min(at.x() - self.WIDTH // 2, left + window.width() - self.WIDTH))
+        self.move(x, at.y() + 4)
+        self.setWindowOpacity(0.0)
+        wait, fade = motion.PANEL_WAIT_MS, motion.PANEL_IN_MS
+        self._fade.setKeyValues([(0.0, 0.0), (wait / (wait + fade), 0.0), (1.0, 1.0)])
+        self._fade.setDuration(wait + fade)
+        self._fade.start()
         self.show()
+
+    def closeEvent(self, event):
+        """What was seen of it fades away over the window."""
+        window = self.parentWidget() and self.parentWidget().window()
+        if window and window.isVisible() and self.windowOpacity() == 1.0:
+            _Ghost(self.grab(), window.mapFromGlobal(self.pos()), window)
+        super().closeEvent(event)
+
+    def paintEvent(self, event):
+        look, painter = themes._menu_look(), QPainter(self)
+        painter.fillRect(self.rect(), QColor(look["ground"]))
+        painter.setPen(QColor(look["edge"]))
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
+class _Ghost(QWidget):
+    def __init__(self, picture, place: QPoint, window: QWidget):
+        super().__init__(window)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._picture, self._level = picture, 1.0
+        self.setGeometry(place.x(), place.y(), ImageSettings.WIDTH, ImageSettings.HEIGHT)
+        self._fade = QVariantAnimation(self)
+        self._fade.setStartValue(1.0)
+        self._fade.setEndValue(0.0)
+        self._fade.setDuration(motion.PANEL_OUT_MS)
+        self._fade.valueChanged.connect(self._set)
+        self._fade.finished.connect(self.deleteLater)
+        self._fade.start()
+        self.show()
+        self.raise_()
+
+    def _set(self, level) -> None:
+        self._level = level or 0.0
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setOpacity(self._level)
+        painter.drawPixmap(0, 0, self._picture)

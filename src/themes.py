@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import QPoint, Qt, QVariantAnimation
-from PyQt6.QtGui import QColor, QFont, QPalette, QPixmap, QRegion
-from PyQt6.QtWidgets import QMenu, QMessageBox, QProxyStyle, QStyle
+from PyQt6.QtGui import QColor, QFont, QPainter, QPalette, QPen, QPixmap, QRegion
+from PyQt6.QtWidgets import QMenu, QMessageBox, QProxyStyle, QStyle, QWidget
 
 import motion
 from app_info import windows_has_font
@@ -156,15 +156,25 @@ def active() -> dict:
     return _active
 
 
-def _menu_stylesheet(c: dict, left: int = 12) -> str:
+def _menu_look() -> dict:
+    """Ground, edge and hover of Cover's menus."""
+    if QColor(_active["text"]).lightness() > 127:
+        return {"ground": "#222222", "edge": "#151515", "over": "#393939",
+                "text": _active["text"], "faint": _active["text_secondary"]}
+    return {"ground": "#f2f2f2", "edge": "#cccccc", "over": "#d9d9d9",
+            "text": _active["text"], "faint": _active["text_secondary"]}
+
+
+def _menu_stylesheet(c: dict) -> str:
+    families = ", ".join(f"'{name}'" for name in UI_FONTS)
     return (
-        f"QMenu {{ background-color: {c['input_bg']}; color: {c['text']};"
-        f" border: 1px solid {c['border']}; padding: 6px 0; }}"
-        f"QMenu::item {{ padding: 7px 24px 7px {left}px; min-height: 18px; border: none;"
+        f"QMenu {{ background-color: {c['ground']}; color: {c['text']};"
+        f" border: 1px solid {c['edge']}; padding: 4px 0; font-family: {families}; font-size: 14px; }}"
+        f"QMenu::item {{ padding: 0 12px 0 10px; margin: 1px; height: 30px; border: none;"
         f" background-color: transparent; }}"
-        f"QMenu::item:selected {{ background-color: {c['hover_bg']}; color: {c['text']}; }}"
-        f"QMenu::item:disabled {{ color: {c['text_secondary']}; }}"
-        f"QMenu::separator {{ height: 1px; background: {c['border']}; margin: 6px 12px; }}"
+        f"QMenu::item:selected {{ background-color: {c['over']}; color: {c['text']}; }}"
+        f"QMenu::item:disabled {{ color: {c['faint']}; }}"
+        f"QMenu::separator {{ height: 1px; background: {c['faint']}; margin: 4px 12px; }}"
         f"QMenu::indicator {{ width: 14px; height: 14px; left: 9px; }}"
         f"QMenu::indicator:checked {{ image: {_picture('ui-check.png')}; }}"
         f"QMenu::right-arrow {{ width: 8px; height: 8px; padding-right: 8px; }}"
@@ -172,32 +182,49 @@ def _menu_stylesheet(c: dict, left: int = 12) -> str:
 
 
 class OpaqueMenu(QMenu):
-    """QMenu that stays solid on macOS even over bookshelf background images."""
+    """A menu as in Cover: flat, one frame to react, rolling out downwards."""
 
     def __init__(self, title: str = "", parent=None):
         super().__init__(title, parent)
-        self._apply_opaque()
-        self.aboutToShow.connect(self._ensure_popup_opaque)
+        self.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)      # a click beside it only closes it
+        self._by_keys = False
+        self._dress()
+        self.aboutToShow.connect(self._dress)
 
-    def _apply_opaque(self) -> None:
-        c = _active
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
-        self.setAutoFillBackground(True)
+    def _dress(self) -> None:
+        look = _menu_look()
         palette = self.palette()
-        bg = QColor(c["input_bg"])
-        palette.setColor(QPalette.ColorRole.Window, bg)
-        palette.setColor(QPalette.ColorRole.Base, bg)
+        palette.setColor(QPalette.ColorRole.Window, QColor(look["ground"]))
         self.setPalette(palette)
-        self.setStyleSheet(_menu_stylesheet(c))
+        self.setAutoFillBackground(True)
+        self.setStyleSheet(_menu_stylesheet(look))
 
-    def _ensure_popup_opaque(self) -> None:
-        if any(action.isCheckable() for action in self.actions()):
-            self.setStyleSheet(_menu_stylesheet(_active, left=30))
-        for widget in (self, self.window()):
-            if widget is None:
-                continue
-            widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
-            widget.setAutoFillBackground(True)
+    def drop_from(self, button: QWidget, gap: int = 4, to_the_right: bool = False) -> None:
+        """Below the middle of *button*, inside the window. Comes back when it is closed."""
+        self._dress()
+        size, window = self.sizeHint(), button.window()
+        x = button.mapToGlobal(QPoint(button.width() // 2, 0)).x() - size.width() // 2
+        y = button.mapToGlobal(QPoint(0, button.height())).y() + gap
+        left = window.mapToGlobal(QPoint(0, 0)).x()
+        most = left + window.width() - size.width()
+        self.exec(QPoint(most if to_the_right else max(left, min(x, most)), y))
+
+    def keyPressEvent(self, event):
+        self._by_keys = True
+        super().keyPressEvent(event)
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        self._by_keys = False
+        super().mouseMoveEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._by_keys and self.activeAction() is not None:
+            painter = QPainter(self)
+            painter.setPen(QPen(QColor(_menu_look()["text"]), 2))
+            painter.drawRect(self.actionGeometry(self.activeAction()).adjusted(1, 1, -1, -1))
 
     def addMenu(self, menu):  # type: ignore[override]
         if isinstance(menu, str):
@@ -207,15 +234,13 @@ class OpaqueMenu(QMenu):
         if isinstance(menu, OpaqueMenu):
             self.addAction(menu.menuAction())
             return menu
-        self._apply_opaque_to(menu)
         self.addAction(menu.menuAction())
         return menu
 
     def showEvent(self, event):
-        """Unfold from half its height, like the menus of Cover."""
         super().showEvent(event)
         self._unfold = unfold = QVariantAnimation(self)
-        unfold.setDuration(290)
+        unfold.setDuration(motion.LIST_MS)
         unfold.setEasingCurve(motion.unfold())
         unfold.setStartValue(0.5)
         unfold.setEndValue(1.0)
@@ -223,12 +248,6 @@ class OpaqueMenu(QMenu):
             lambda part: self.setMask(QRegion(0, 0, self.width(), max(1, round(self.height() * (part or 1))))))
         unfold.finished.connect(self.clearMask)
         unfold.start()
-
-    @staticmethod
-    def _apply_opaque_to(menu: QMenu) -> None:
-        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
-        menu.setAutoFillBackground(True)
-        menu.setStyleSheet(_menu_stylesheet(_active))
 
 
 def app_stylesheet(c: dict) -> str:
@@ -296,14 +315,13 @@ class TileMenu(OpaqueMenu):
     """The right-click menu of a tile: light, as Windows draws it for Cover, and
     above the pointer."""
 
-    _LOOK = {"input_bg": "#f2f2f2", "text": "#000000", "border": "#d6d6d6", "hover_bg": "#e2e2e2",
-             "text_secondary": "#7a7a7a"}
+    _LOOK = {"ground": "#f2f2f2", "text": "#000000", "edge": "#cccccc", "over": "#d9d9d9", "faint": "#7a7a7a"}
 
-    def _apply_opaque(self) -> None:
+    def _dress(self) -> None:
         self.setStyleSheet(_menu_stylesheet(self._LOOK) + "QMenu { min-width: 142px; }")
 
-    def _ensure_popup_opaque(self) -> None:
-        pass
+    def paintEvent(self, event):
+        QMenu.paintEvent(self, event)
 
     def showEvent(self, event):
         QMenu.showEvent(self, event)

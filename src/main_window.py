@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import sys
 import time
 from pathlib import Path
@@ -418,22 +419,6 @@ class _ReaderBar(QWidget):
         self._translate_btn.set_on(state == "busy")
         self._translate_btn.set_words(f"Translating{progress}" if state == "busy" else "Translate")
 
-    @staticmethod
-    def _btn_global_pos(btn: QPushButton) -> QPoint:
-        return btn.mapToGlobal(QPoint(0, btn.height()))
-
-    def menu_btn_global_pos(self) -> QPoint:
-        return self._btn_global_pos(self._menu_btn)
-
-    def bookmark_btn_global_pos(self) -> QPoint:
-        return self._btn_global_pos(self._bookmark_btn)
-
-    def fit_btn_global_pos(self) -> QPoint:
-        return self._btn_global_pos(self._fit_btn)
-
-    def page_mode_btn_global_pos(self) -> QPoint:
-        return self._btn_global_pos(self._page_mode_btn)
-
     def apply_theme(self, c: dict):
         self.setStyleSheet("#ReaderBar { background: #000000; border: none; }")
         self.update()
@@ -582,13 +567,14 @@ from dedupe_scanner import DuplicateScanner
 from duplicates_dialog import DuplicatesDialog
 from ebook_viewer import EbookViewer
 from epub_book import EpubBook, is_text_epub
-from keybindings import ACTIONS, KeybindingDialog, KeybindingManager
+from keybindings import ACTIONS, KeybindingManager
 import library as library_module
+import preloader as preloader_module
 from library import Library, ReadingSettings, Shelf, comic_name
 from translating import can_translate
-from library_scanner import SCANNABLE_EXTENSIONS, CoverMender, LibraryScanner
+from library_scanner import SCANNABLE_EXTENSIONS, CoverMender, LibraryRefresher, LibraryScanner
 from long_paths import on_disk
-from preloader import decode, page_size, PageCache, PagePreloader
+from preloader import decode, decode_page, page_size, PageCache, PagePreloader
 from settings_view import SettingsView
 from stats_dialog import StatsDialog
 from viewer import (
@@ -1079,6 +1065,10 @@ class MainWindow(QMainWindow):
         self._settings = app_settings()
         self._library = Library()
         library_module.stored_titles = prefs.get_bool(prefs.STORED_TITLES)
+        library_module.smart_names = prefs.get_bool(prefs.SMART_NAMES)
+        library_module.show_hidden = prefs.get_bool(prefs.SHOW_HIDDEN)
+        self._smart_layout = True
+        self._awake = False
         self._scan_thread: QThread | None = None
         self._scanner: LibraryScanner | None = None
         self._scan_progress: QProgressDialog | None = None
@@ -1149,7 +1139,7 @@ class MainWindow(QMainWindow):
             self._on_ebook_defaults_changed
         )
         self._settings_view.library_action.connect(self._on_library_action)
-        self._settings_view.shortcuts_requested.connect(self._open_shortcuts_dialog)
+        self._settings_view.library_view_changed.connect(self._on_library_view_changed)
         self._settings_view.shortcut_changed.connect(self._reload_shortcuts)
         self._animations_enabled = prefs.get_bool(prefs.ANIMATIONS)
         self._stack.addWidget(self._bookshelf)      # index 0
@@ -1222,6 +1212,7 @@ class MainWindow(QMainWindow):
         ):
             signal.connect(lambda a=action: self._from_rail(a))
         self._bookshelf.fill_more_menu = self._fill_more_menu
+        self._bookshelf.open_a_file = self.open_file_dialog
         self._sidebar.search_changed.connect(self._bookshelf.search)
         self._sidebar.search_closed.connect(self._bookshelf.clear_search)
         self._sidebar.settings_clicked.connect(self._open_settings)
@@ -1259,6 +1250,7 @@ class MainWindow(QMainWindow):
             self.setCentralWidget(container)
         self._bookshelf._header.back_changed.connect(self._sync_title_bar)
         self._stack.currentChanged.connect(self._sync_title_bar)
+        self._stack.currentChanged.connect(self._keep_awake)
 
         # One solid strip for the whole top icon/title row — sidebar + library
         # header both sit on this so the colour is identical pixel-for-pixel.
@@ -1335,10 +1327,7 @@ class MainWindow(QMainWindow):
         self._build_menus()
         if sys.platform != "darwin":
             self.menuBar().setVisible(False)
-            # Windows drops the shortcuts of a hidden menu bar unless the window
-            # owns the actions too.
-            for menu in (self._file_menu, self._view_menu, self._nav_menu, self._library_menu):
-                self.addActions([a for a in menu.actions() if not a.isSeparator()])
+            self._own_menu_actions()
             self.statusBar().setVisible(False)
 
         self.setAcceptDrops(True)
@@ -1368,6 +1357,9 @@ class MainWindow(QMainWindow):
         self._cover_mender.mended.connect(self._show_mended_covers)
         self._mend_timer = QTimer(self, singleShot=True, interval=1500)
         self._mend_timer.timeout.connect(self._cover_mender.start)
+        self._mend_timer.timeout.connect(self._refresh_library)
+        self._refresher = LibraryRefresher(self._library, self)
+        self._refresher.changed.connect(self._show_mended_covers)
         self._mend_timer.start()
 
     def _start_like_cover(self) -> None:
@@ -1380,6 +1372,14 @@ class MainWindow(QMainWindow):
         prefs.set_value(prefs.PAGE_ANIM, False)
         self._library.use_full_width()
         self._settings.setValue("starts_like_cover", True)
+
+    def _refresh_library(self) -> None:
+        """Quietly look for comics that came or went, at the start and when the
+        window is used again after a while."""
+        if (prefs.get_bool(prefs.AUTO_REFRESH) and self._scan_thread is None
+                and not self._refresher.isRunning()):
+            self._refresher.reading_defaults = self._global_reading_defaults()
+            self._refresher.start()
 
     def _show_mended_covers(self) -> None:
         if self._stack.currentIndex() == 0 and not self._bookshelf.is_busy():
@@ -1426,8 +1426,8 @@ class MainWindow(QMainWindow):
             bar.set_floating(not shown)
             if shown:
                 bar.show()
-            bar.back.setVisible(self._is_reading_view() or self._bookshelf._header.has_back
-                                or not self._settings_view.isHidden())
+            bar.back.setVisible(shown and (self._is_reading_view() or self._bookshelf._header.has_back
+                                           or not self._settings_view.isHidden()))
             bar.update()
         self.title_bar_height = title_bar.HEIGHT if shown else 0
 
@@ -1461,7 +1461,7 @@ class MainWindow(QMainWindow):
         left = _Sidebar.EXPANDED_W - _Sidebar.COLLAPSED_W if self._sidebar.is_open() else 0
         if self._is_reading_view():     # no room is kept for the rail while reading
             left += _Sidebar.COLLAPSED_W
-        self._settings_view.setContentsMargins(left, 0, 0, 0)
+        self._settings_view.set_left(left)
         self._settings_view.setGeometry(0, 0, content.width(), content.height())
         self._settings_view.raise_()
 
@@ -1718,28 +1718,31 @@ class MainWindow(QMainWindow):
         hide_chrome.triggered.connect(self._toggle_reading_chrome)
         view_menu.addAction(hide_chrome)
 
-        view_menu.addSeparator()
-        shortcuts_action = QAction("Customize Shortcuts…", self)
-        shortcuts_action.triggered.connect(self._open_shortcuts_dialog)
-        view_menu.addAction(shortcuts_action)
+        for text, action_id, run in (
+            ("Cycle Night Mode", "night", self._cycle_night),
+            ("Toggle Manga Mode", "manga", lambda: self._reader and self._toggle_manga()),
+            ("Cycle Page Mode", "page_mode", self._cycle_page_mode),
+            ("Cycle Fit Mode", "fit_mode", self._cycle_fit_mode),
+        ):
+            action = QAction(text, self)
+            action.setShortcuts(_shortcuts(action_id))
+            action.triggered.connect(lambda _=False, r=run: r())
+            view_menu.addAction(action)
 
         nav_menu = menubar.addMenu("&Navigate")
 
-        next_page = QAction("&Next Page", self)
-        next_page.setShortcuts(_shortcuts("next_page"))
-        next_page.triggered.connect(lambda: self._step(1))
-        nav_menu.addAction(next_page)
-
-        prev_page = QAction("&Previous Page", self)
-        prev_page.setShortcuts(_shortcuts("prev_page"))
-        prev_page.triggered.connect(lambda: self._step(-1))
-        nav_menu.addAction(prev_page)
-
-        for text, key, way in (("Page Down", "PgDown", 1), ("Page Up", "PgUp", -1)):
-            whole = QAction(text, self)
-            whole.setShortcut(key)
-            whole.triggered.connect(lambda _=False, d=way: self._whole_page(d))
-            nav_menu.addAction(whole)
+        for text, keys, run in (
+            ("Read &Forward", [*map(QKeySequence, ("Right", "Space")), *_shortcuts("read_forward")], lambda: self._step(1)),
+            ("Read &Backwards", [QKeySequence("Left"), *_shortcuts("read_back")], lambda: self._step(-1)),
+            ("&Next Page", _shortcuts("page_next"), lambda: self._whole_page(1)),
+            ("&Previous Page", _shortcuts("page_before"), lambda: self._whole_page(-1)),
+            ("Next Comic", _shortcuts("comic_next"), lambda: self._reader and self._open_next_comic()),
+            ("Previous Comic", _shortcuts("comic_before"), lambda: self._reader and self._open_prev_comic()),
+        ):
+            action = QAction(text, self)
+            action.setShortcuts(keys)
+            action.triggered.connect(lambda _=False, r=run: r())
+            nav_menu.addAction(action)
 
         first = QAction("&First Page", self)
         first.setShortcuts(_shortcuts("first_page"))
@@ -1808,10 +1811,15 @@ class MainWindow(QMainWindow):
 
         library_menu.addSeparator()
 
-        back_action = QAction("← &Back to Library", self)
-        back_action.setShortcuts(_shortcuts("back_to_library"))
-        back_action.triggered.connect(self._on_escape)
-        library_menu.addAction(back_action)
+        for text, action_id, run in (
+            ("&Search in Library", "search", self._search_from_keys),
+            ("Go to &Library", "library", self._library_from_keys),
+            ("Reading Controls", "controls", self._on_escape),
+        ):
+            action = QAction(text, self)
+            action.setShortcuts(_shortcuts(action_id))
+            action.triggered.connect(lambda _=False, r=run: r())
+            library_menu.addAction(action)
 
         self._file_menu = file_menu
         self._view_menu = view_menu
@@ -1916,7 +1924,6 @@ class MainWindow(QMainWindow):
                     self._apply_reading_settings_to_series
                 )
 
-        menu.addSeparator()
 
         note = None
         if self._current_comic_id is not None:
@@ -1927,7 +1934,6 @@ class MainWindow(QMainWindow):
         note_act = menu.addAction(note_text)
         note_act.triggered.connect(self._edit_page_note)
 
-        menu.addSeparator()
 
         if not self._webtoon_mode:
             thumb_act = menu.addAction("Thumbnails")
@@ -1936,7 +1942,6 @@ class MainWindow(QMainWindow):
             thumb_act.triggered.connect(self._toggle_thumb_strip)
 
         if self._webtoon_mode:
-            menu.addSeparator()
             width_menu = menu.addMenu("Webtoon width")
             for pct in (100, 80, 60, 50, 40, 30):
                 act = width_menu.addAction(f"{pct}%")
@@ -1944,7 +1949,7 @@ class MainWindow(QMainWindow):
                 act.setChecked(self._webtoon_width_pct == pct)
                 act.triggered.connect(lambda checked, p=pct: self._set_webtoon_width(p))
 
-        menu.exec(self._reader_bar.menu_btn_global_pos())
+        menu.drop_from(self._reader_bar._menu_btn)
 
     def _show_ebook_menu(self) -> None:
         menu = themes.make_menu(self)
@@ -1954,7 +1959,6 @@ class MainWindow(QMainWindow):
         spread_act.setChecked(self._spread_mode)
         spread_act.triggered.connect(self._toggle_spread)
 
-        menu.addSeparator()
 
         chapters_menu = menu.addMenu("Chapters")
         titles = self._ebook_viewer.chapter_titles()
@@ -1971,7 +1975,7 @@ class MainWindow(QMainWindow):
             self._ebook_viewer.prompt_dictionary
         )
 
-        menu.exec(self._reader_bar.menu_btn_global_pos())
+        menu.drop_from(self._reader_bar._menu_btn)
 
     # ----- Top-bar tool menus -----
 
@@ -1991,14 +1995,13 @@ class MainWindow(QMainWindow):
             key=lambda b: b.page_index,
         )
         if bookmarks:
-            menu.addSeparator()
             jump = menu.addMenu("Go to bookmark")
             for b in bookmarks:
                 label = b.label or f"Page {b.page_index + 1}"
                 act = jump.addAction(themes.menu_text(label))
                 act.triggered.connect(lambda _c=False, p=b.page_index: self.seek_to_page(p))
 
-        menu.exec(self._reader_bar.bookmark_btn_global_pos())
+        menu.drop_from(self._reader_bar._bookmark_btn)
 
     def _show_image_settings(self) -> None:
         self._image_panel = panel = ImageSettings(self)
@@ -2020,7 +2023,7 @@ class MainWindow(QMainWindow):
         for label, mode in (("Fit width", FitMode.FIT_WIDTH), ("Fit height", FitMode.FIT_HEIGHT),
                             ("Fit both", FitMode.FIT_PAGE)):
             menu.addAction(label).triggered.connect(lambda _c=False, m=mode: self._set_fit_mode(m))
-        menu.exec(self._reader_bar.fit_btn_global_pos())
+        menu.drop_from(self._reader_bar._fit_btn)
 
     def _show_page_mode_menu(self) -> None:
         if not self._reader:
@@ -2029,7 +2032,7 @@ class MainWindow(QMainWindow):
         for label, mode in (("One page", "single"), ("Two pages", "double"),
                             ("Two pages, first page is cover", "cover"), ("Continuous scroll", "webtoon")):
             menu.addAction(label).triggered.connect(lambda _c=False, m=mode: self._set_page_mode(m))
-        menu.exec(self._reader_bar.page_mode_btn_global_pos())
+        menu.drop_from(self._reader_bar._page_mode_btn)
 
     def _set_page_mode(self, mode: str) -> None:
         """Switch between single / double (spread) / webtoon page layouts."""
@@ -2248,17 +2251,54 @@ class MainWindow(QMainWindow):
         if self._webtoon_mode and self._current_comic_id is not None:
             self._webtoon_save_timer.start()
 
-    # ----- Shortcuts dialog -----
+    # ----- Shortcuts -----
 
-    def _open_shortcuts_dialog(self) -> None:
-        dlg = KeybindingDialog(self._kb, self)
-        if dlg.exec():
-            self._reload_shortcuts()
+    def _own_menu_actions(self) -> None:
+        """Windows drops the shortcuts of a hidden menu bar unless the window owns the actions too."""
+        for menu in (self._file_menu, self._view_menu, self._nav_menu, self._library_menu):
+            self.addActions([a for a in menu.actions() if not a.isSeparator()])
 
     def _reload_shortcuts(self) -> None:
         self._kb = KeybindingManager()
+        for menu in (self._file_menu, self._view_menu, self._nav_menu, self._library_menu):
+            for action in menu.actions():
+                self.removeAction(action)
+                action.deleteLater()
         self.menuBar().clear()
         self._build_menus()
+        if sys.platform != "darwin":
+            self._own_menu_actions()
+
+    def _search_from_keys(self) -> None:
+        if self._is_reading_view():
+            self._back_to_library()
+        self._close_settings()
+        self._sidebar._on_search()
+
+    def _library_from_keys(self) -> None:
+        if not self._settings_view.isHidden():
+            self._close_settings()
+        elif self._is_reading_view():
+            self._back_to_library()
+        else:
+            self._from_rail(self._go_home)
+
+    def _cycle_night(self) -> None:
+        if self._is_reading_view():
+            prefs.set_value(prefs.IMAGE_NIGHT, not prefs.get_bool(prefs.IMAGE_NIGHT))
+            self._apply_image_settings()
+
+    def _cycle_page_mode(self) -> None:
+        now = ("webtoon" if self._webtoon_mode else "single" if not self._spread_mode
+               else "cover" if prefs.get_bool(prefs.COVER_ALONE) else "double")
+        ways = ("single", "double", "cover", "webtoon")
+        self._set_page_mode(ways[(ways.index(now) + 1) % len(ways)])
+
+    def _cycle_fit_mode(self) -> None:
+        if self._reader:
+            ways = (FitMode.FIT_WIDTH, FitMode.FIT_HEIGHT, FitMode.FIT_PAGE)
+            now = self.viewer.fit_mode
+            self._set_fit_mode(ways[(ways.index(now) + 1) % 3] if now in ways else ways[0])
 
     def _on_escape(self):
         if self._settings_view.isVisible():
@@ -2522,8 +2562,7 @@ class MainWindow(QMainWindow):
         self._sync_translate_button()
 
         # Apply global reading prefs that aren't per-comic.
-        self.viewer.set_click_nav(prefs.get_bool(prefs.CLICK_NAV))
-        self.viewer.set_animate(prefs.get_bool(prefs.PAGE_ANIM))
+        self._apply_page_prefs()
 
         if getattr(self._reader, "is_strip", False) and self._reader.file_path not in self._not_strips():
             self._webtoon_mode, self._spread_mode = True, False
@@ -2697,7 +2736,7 @@ class MainWindow(QMainWindow):
     # ----- Page navigation -----
 
     def _is_wide(self, page: int) -> bool:
-        return self._cache.wide.get(page, False)
+        return self._smart_layout and self._cache.wide.get(page, False)
 
     def _spread_start(self, page: int) -> int:
         """First page of the pair *page* belongs to. Wide pages stand alone, and pairs
@@ -2750,7 +2789,7 @@ class MainWindow(QMainWindow):
             for page in self._pages_wanted():
                 image = self._cache.get(page)
                 if image is None:
-                    image = decode(self._reader.get_page_bytes(page))
+                    image = decode_page(self._reader.get_page_bytes(page))
                     if image.isNull():
                         self._cache.broken.add(page)
                     else:
@@ -2761,7 +2800,8 @@ class MainWindow(QMainWindow):
             self._shown = len(images)
             self._before = None
             if len(images) == 2:
-                pixmap = make_spread_pixmap_from_images(*images, self._is_manga)
+                pixmap = make_spread_pixmap_from_images(
+                    *images, self._is_manga, prefs.get_bool(prefs.STACK_PAGES), self._page_ground())
             else:
                 pixmap = QPixmap.fromImage(images[0])
             self.viewer.set_image_pixmap(pixmap, direction)
@@ -3203,10 +3243,8 @@ class MainWindow(QMainWindow):
         for text, action in (
             ("Add folder…", self.add_folder_to_library),
             ("Add files…", self.add_files_to_library),
-            ("Open a file without adding it…", self.open_file_dialog),
         ):
             menu.addAction(text).triggered.connect(lambda _=False, a=action: a())
-        menu.addSeparator()
         menu.addAction("Find duplicates…").triggered.connect(lambda: self.scan_for_duplicates())
         menu.addAction("Reading statistics…").triggered.connect(lambda: self.show_statistics())
 
@@ -3214,14 +3252,14 @@ class MainWindow(QMainWindow):
         """Float the settings overlay over the content area."""
         if self._settings_view.isVisible():
             return
+        old = self._content.grab()
         self._chrome_hidden = False
         self._move_bars(False, animated=False)
         self._settings_view.reset()
-        self._settings_view.set_background_image(
-            self._bookshelf.random_background_image()
-        )
+        self._settings_view.set_ground(self._bookshelf.backdrop())
         self._sidebar.set_active("settings")
         self._position_settings_overlay()
+        self._settings_view.enter(old)
         self._settings_view.show()
         self._sync_title_bar()
         if self._is_reading_view():
@@ -3258,8 +3296,7 @@ class MainWindow(QMainWindow):
     def _on_reading_defaults_changed(self) -> None:
         # Apply global-only reading controls live; per-comic fit/zoom/mode still
         # resolve when a comic is opened.
-        self.viewer.set_click_nav(prefs.get_bool(prefs.CLICK_NAV))
-        self.viewer.set_animate(prefs.get_bool(prefs.PAGE_ANIM))
+        self._apply_page_prefs()
         if (
             self._preloader
             and self._preloader.isRunning()
@@ -3273,6 +3310,33 @@ class MainWindow(QMainWindow):
             )
             self._preloader.set_center(center)
             self._preloader.start()
+            self._show_current_page()
+
+    def _page_ground(self) -> QColor:
+        return QColor("#ffffff" if prefs.get_str(prefs.PAGE_GROUND) == "white" else "#000000")
+
+    def _apply_page_prefs(self) -> None:
+        self.viewer.set_click_nav(prefs.get_bool(prefs.CLICK_NAV))
+        self.viewer.set_animate(prefs.get_bool(prefs.PAGE_ANIM))
+        self.viewer.set_ground(self._page_ground())
+        self._webtoon_viewer.set_ground(self._page_ground())
+        self._smart_layout = prefs.get_bool(prefs.SMART_LAYOUT)
+        preloader_module.trim = prefs.get_bool(prefs.TRIM_BORDERS)
+        self._keep_awake()
+
+    def _keep_awake(self, *_) -> None:
+        """The screen stays on while a comic is open, if Settings says so."""
+        on = self._is_reading_view() and prefs.get_bool(prefs.KEEP_AWAKE)
+        if sys.platform == "win32" and on != self._awake:
+            continuous, screen = 0x80000000, 0x2 | 0x1
+            ctypes.windll.kernel32.SetThreadExecutionState(continuous | (screen if on else 0))
+        self._awake = on
+
+    def _on_library_view_changed(self) -> None:
+        library_module.stored_titles = prefs.get_bool(prefs.STORED_TITLES)
+        library_module.smart_names = prefs.get_bool(prefs.SMART_NAMES)
+        library_module.show_hidden = prefs.get_bool(prefs.SHOW_HIDDEN)
+        self._bookshelf.refresh()
 
     def _on_ebook_defaults_changed(self) -> None:
         # Apply the new defaults live if a text ebook is open.
@@ -3482,6 +3546,9 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event):
         super().changeEvent(event)
+        if (event.type() == QEvent.Type.ActivationChange and self.isActiveWindow()
+                and getattr(self, "_refresher", None) and time.monotonic() - self._refresher.last > 120):
+            self._refresh_library()
         if event.type() == QEvent.Type.WindowStateChange:
             self._window_fullscreen = self.isFullScreen()
             self._sidebar.set_fullscreen(self._window_fullscreen)
@@ -3505,6 +3572,7 @@ class MainWindow(QMainWindow):
         self._bookshelf.first_show.stop()
         self._mend_timer.stop()
         self._cover_mender.requestInterruption()
+        self._refresher.stop()
         self._cover_mender.wait()
         self._bookshelf.stop_backdrop()
         self._bookshelf.translator.stop()
@@ -3521,6 +3589,7 @@ class MainWindow(QMainWindow):
             self._dedupe_thread.quit()
             self._dedupe_thread.wait()
         self._save_progress()
+        self._current_comic_id = None   # a late page signal must not save once the library is closed
         if self._ebook is not None:
             self._settings.setValue("ebook_font_pt", self._ebook_viewer.font_pt())
         self._settings.setValue("geometry", self.saveGeometry())
@@ -3698,6 +3767,7 @@ class MainWindow(QMainWindow):
     def _start_scan(self, *, folder: str | None = None, paths: list[str] | None = None):
         if self._scan_thread and self._scan_thread.isRunning():
             return
+        self._refresher.stop()      # one at a time
 
         self._scan_generation += 1
         self._active_scan_generation = self._scan_generation

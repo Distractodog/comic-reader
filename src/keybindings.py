@@ -1,4 +1,4 @@
-"""Keyboard shortcut configuration and customization dialog."""
+"""Keyboard shortcuts: Cover's, then Dokusha's own. Changed in Settings."""
 
 from __future__ import annotations
 
@@ -6,41 +6,38 @@ import json
 from app_info import writable_location
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeySequence
-from PyQt6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
-    QHeaderView,
-    QLabel,
-    QMessageBox,
-    QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-)
+
+# action → its name, its keys, further keys that always work, and its group in Settings.
+def _action(label: str, keys: str, group: int, *extras: str) -> dict:
+    return {"label": label, "default": keys, "group": group, "extras": list(extras)}
 
 
-def _qt_value(value) -> int:
-    return int(getattr(value, "value", value))
-
-# action_id → {label, default primary shortcut, fixed secondary shortcuts}
 ACTIONS: dict[str, dict] = {
-    "next_page":        {"label": "Next Page",            "default": "Right",   "extras": ["Space"]},
-    "prev_page":        {"label": "Previous Page",         "default": "Left",    "extras": []},
-    "first_page":       {"label": "First Page",            "default": "Home",    "extras": []},
-    "last_page":        {"label": "Last Page",             "default": "End",     "extras": []},
-    "fit_page":         {"label": "Fit Page",              "default": "1",       "extras": []},
-    "fit_width":        {"label": "Fit Width",             "default": "2",       "extras": []},
-    "actual_size":      {"label": "Actual Size",           "default": "3",       "extras": []},
-    "zoom_in":          {"label": "Zoom In",               "default": "Ctrl++",  "extras": ["Ctrl+="]},
-    "zoom_out":         {"label": "Zoom Out",              "default": "Ctrl+-",  "extras": []},
-    "fullscreen":       {"label": "Fullscreen",              "default": "F11",     "extras": []},
-    "back_to_library":  {"label": "Back to Library",       "default": "Escape",  "extras": []},
-    "bookmark":         {"label": "Toggle Bookmark",       "default": "B",       "extras": []},
-    "prev_bookmark":    {"label": "Previous Bookmark",     "default": "[",       "extras": []},
-    "next_bookmark":    {"label": "Next Bookmark",         "default": "]",       "extras": []},
-    "thumbnail_strip":  {"label": "Toggle Thumbnail Strip","default": "T",       "extras": []},
+    "search":          _action("Search in library", "F3", 1),
+    "fullscreen":      _action("Toggle full screen", "Ctrl+F", 1, "F11"),
+    "library":         _action("Go to library", "Backspace", 1),
+    "controls":        _action("Toggle reading controls", "Escape", 1),
+    "read_forward":    _action("Read forward", "S", 2),
+    "read_back":       _action("Read backwards", "Z", 2),
+    "page_next":       _action("Go to next page", "PgDown", 2),
+    "page_before":     _action("Go to previous page", "PgUp", 2),
+    "first_page":      _action("Go to first page", "Home", 2),
+    "last_page":       _action("Go to last page", "End", 2),
+    "comic_next":      _action("Go to next book", "Ctrl+PgDown", 2),
+    "comic_before":    _action("Go to previous book", "Ctrl+PgUp", 2),
+    "night":           _action("Cycle night mode", "N", 3),
+    "manga":           _action("Toggle manga mode", "M", 3),
+    "page_mode":       _action("Cycle page mode", "P", 3),
+    "fit_mode":        _action("Cycle fit mode", "F", 3),
+    "fit_page":        _action("Fit the whole page", "1", 4),
+    "fit_width":       _action("Fit width", "2", 4),
+    "actual_size":     _action("Actual size", "3", 4),
+    "zoom_in":         _action("Zoom in", "Ctrl++", 4),
+    "zoom_out":        _action("Zoom out", "Ctrl+-", 4),
+    "bookmark":        _action("Bookmark this page", "B", 4),
+    "prev_bookmark":   _action("Previous bookmark", "[", 4),
+    "next_bookmark":   _action("Next bookmark", "]", 4),
+    "thumbnail_strip": _action("Show small pages", "T", 4),
 }
 
 
@@ -86,117 +83,3 @@ class KeybindingManager:
             _config_path().write_text(json.dumps(self._bindings, indent=2))
         except Exception:
             pass
-
-
-class KeybindingDialog(QDialog):
-    """Table dialog for viewing and reassigning keyboard shortcuts."""
-
-    def __init__(self, manager: KeybindingManager, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Customize Shortcuts")
-        self.setMinimumWidth(400)
-        self._manager = manager
-        self._pending: dict[str, str] = manager.all_shortcuts()
-        self._capturing: int | None = None  # row being captured
-
-        layout = QVBoxLayout(self)
-        layout.setSpacing(8)
-        layout.setContentsMargins(16, 16, 16, 16)
-
-        hint = QLabel("Click a shortcut cell, then press a new key combination.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: rgba(255,255,255,0.5); font-size: 11px;")
-        layout.addWidget(hint)
-
-        self._table = QTableWidget(len(ACTIONS), 2, self)
-        self._table.setHorizontalHeaderLabels(["Action", "Shortcut"])
-        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self._table.verticalHeader().hide()
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._table.cellClicked.connect(self._on_cell_clicked)
-
-        for row, (action_id, meta) in enumerate(ACTIONS.items()):
-            label_item = QTableWidgetItem(meta["label"])
-            label_item.setData(Qt.ItemDataRole.UserRole, action_id)
-            label_item.setFlags(label_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 0, label_item)
-
-            key_item = QTableWidgetItem(self._pending.get(action_id, meta["default"]))
-            key_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._table.setItem(row, 1, key_item)
-
-        layout.addWidget(self._table)
-
-        reset_btn = QPushButton("Reset All to Defaults")
-        reset_btn.clicked.connect(self._reset_all)
-        layout.addWidget(reset_btn)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self._on_accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def _on_cell_clicked(self, row: int, col: int) -> None:
-        self._capturing = row
-        self._table.item(row, 1).setText("Press a key…")
-        self._table.setFocus()
-
-    def keyPressEvent(self, event) -> None:
-        if self._capturing is None:
-            super().keyPressEvent(event)
-            return
-
-        key = event.key()
-        mods = event.modifiers()
-
-        # Ignore bare modifiers
-        if key in (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta):
-            return
-
-        # Build the key sequence string
-        seq = QKeySequence(_qt_value(mods) | _qt_value(key)).toString(
-            QKeySequence.SequenceFormat.PortableText
-        )
-        if not seq:
-            return
-
-        row = self._capturing
-        self._capturing = None
-
-        # Conflict check
-        action_ids = list(ACTIONS.keys())
-        for r, (aid, _) in enumerate(ACTIONS.items()):
-            if r != row and self._pending.get(aid) == seq:
-                label_name = ACTIONS[aid]["label"]
-                result = QMessageBox.question(
-                    self,
-                    "Shortcut conflict",
-                    f'"{seq}" is already used by "{label_name}".\n\nReplace it?',
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                )
-                if result != QMessageBox.StandardButton.Yes:
-                    self._table.item(row, 1).setText(self._pending.get(action_ids[row], ""))
-                    return
-                # Clear the conflicting row
-                default = ACTIONS[aid]["default"]
-                self._pending[aid] = default
-                self._table.item(r, 1).setText(default)
-                break
-
-        action_id = list(ACTIONS.keys())[row]
-        self._pending[action_id] = seq
-        self._table.item(row, 1).setText(seq)
-
-    def _reset_all(self) -> None:
-        self._pending = {k: v["default"] for k, v in ACTIONS.items()}
-        for row, (action_id, meta) in enumerate(ACTIONS.items()):
-            self._table.item(row, 1).setText(meta["default"])
-
-    def _on_accept(self) -> None:
-        for action_id, shortcut in self._pending.items():
-            self._manager.set(action_id, shortcut)
-        self.accept()
