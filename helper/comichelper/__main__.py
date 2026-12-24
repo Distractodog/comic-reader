@@ -133,6 +133,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         own = self.headers.get('Host') == f'127.0.0.1:{PORT}'
         if own and (self.command == 'GET' or self.headers.get('Origin') == f'http://127.0.0.1:{PORT}'):
             return True
+        if self.command == 'POST':
+            try:
+                length = int(self.headers.get('Content-Length', 0))
+            except ValueError:
+                length = 0
+            if 0 < length <= 65_536:
+                self.rfile.read(length)
         self.reply({'error': 'not allowed'}, status=403)
         return False
 
