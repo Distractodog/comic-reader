@@ -363,8 +363,11 @@ class _BackdropLoader(QThread):
     def run(self):
         key, path, w, h, ground = self._job
         try:
-            with closing(open_comic(on_disk(path))) as reader:
-                page = decode(reader.get_page_bytes(0))
+            if Path(path).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):     # a chosen image
+                page = QImage(on_disk(path))
+            else:
+                with closing(open_comic(on_disk(path))) as reader:
+                    page = decode(reader.get_page_bytes(0))
         except Exception:
             page = QImage()     # the file is gone or damaged: no picture
         if page.isNull():
@@ -1723,6 +1726,7 @@ class BookshelfView(QWidget):
 
         # Fixed background image — content area only (never under the header row).
         self._last_backdrop: str | None = None
+        self._folder_backdrop: str | None = None     # the comic or image a folder shows
         self._bg_key: tuple | None = None
         self._bg_loader: _BackdropLoader | None = None
         self._bg_spec: dict | None = None  # v2 source spec — rendered at display resolution
@@ -2527,6 +2531,7 @@ class BookshelfView(QWidget):
 
     def _show_comics(self, folder_path: str):
         def do():
+            self._library.went_into(folder_path)
             self._current_folder = folder_path
             self._current_shelf_id = None
             self._current_shelf_name = ""
@@ -4517,11 +4522,12 @@ class BookshelfView(QWidget):
             return
         folder_path = str(Path(comic.file_path).parent)
         self._library.set_folder_cover(folder_path, comic.cover_path)
+        self._library.went_into(folder_path)
         self._nav_transition(self._repopulate)
         folder_name = Path(folder_path).name
-        comic_name = comic_name(comic)
+        shown = comic_name(comic)
         self.window().statusBar().showMessage(
-            f"Folder “{folder_name}” now uses the cover from “{comic_name}”",
+            f"Folder “{folder_name}” now uses the cover from “{shown}”",
             4000,
         )
 
@@ -4990,14 +4996,8 @@ class BookshelfView(QWidget):
             self._save_background_map(new_data)
 
     def _effective_folder_cover(self, folder_path: str) -> str | None:
-        """The cover image a folder shows — its override, else its first comic's cover."""
-        cover = self._library.get_folder_cover(folder_path)
-        if cover:
-            return cover
-        for c in self._library.get_comics_in_folder(folder_path):
-            if c.cover_path:
-                return c.cover_path
-        return next((f.cover_path for f in self._library.get_subfolders(folder_path) if f.cover_path), None)
+        """The cover image a folder shows — the chosen one, else its first comic's."""
+        return self._library.folder_picture(folder_path)[0]
 
     def _current_scope_parts(self) -> list:
         """Identify the bookshelf view the user is looking at right now."""
@@ -5167,8 +5167,16 @@ class BookshelfView(QWidget):
                 return spec
         return None
 
+    def _cover_place(self, parts: list) -> str | None:
+        """The folder whose cover is the background of this view; None for other views."""
+        if parts[0] == "library":
+            return self._library.home_folder() or ""
+        return parts[1] if parts[0] == "folder" else None
+
     def _scope_has_own_background(self, parts: list | None = None) -> bool:
         parts = parts if parts is not None else self._current_scope_parts()
+        if (place := self._cover_place(parts)) is not None and self._library.get_folder_cover(place):
+            return True
         return self._read_background_spec_for_parts(parts) is not None
 
     def _scope_has_background(self, parts: list | None = None) -> bool:
@@ -5246,8 +5254,15 @@ class BookshelfView(QWidget):
         """Load the background saved for the current shelf/folder/library view."""
         try:
             parts = self._current_scope_parts()
+            place = self._cover_place(parts)
+            self._folder_backdrop = None
             if parts[0] == "bookmarks":
                 self._bg_spec = self._random_background_spec()
+            elif place is not None:
+                own = None if self._library.get_folder_cover(place) else self._read_background_spec_for_parts(parts)
+                self._bg_spec = own
+                cover, comic = self._library.folder_picture(place)
+                self._folder_backdrop = comic.file_path if comic else cover
             else:
                 self._bg_spec = self._read_background_for_scope(parts)
         except Exception:
@@ -5263,6 +5278,13 @@ class BookshelfView(QWidget):
         folder_path: str | None = None,
     ) -> None:
         parts = parts if parts is not None else self._current_scope_parts()
+        if cover_path and (place := self._cover_place(parts)) is not None:
+            self._library.set_folder_cover(place, cover_path)       # one picture for both, as in Cover
+            if place == self._current_folder:
+                self._library.went_into(place)
+            self._switch_background()
+            self.window().statusBar().showMessage(f"Background set for {self._scope_label(parts)}", 4000)
+            return
         scope_key = self._scope_map_key(parts)
         spec = self._build_bg_spec(
             cover_path,
@@ -5291,7 +5313,10 @@ class BookshelfView(QWidget):
         data.pop(self._scope_map_key(parts), None)
         self._save_background_map(data)
         label = self._scope_label(parts)
-        if parts == self._current_scope_parts():
+        if (place := self._cover_place(parts)) is not None:
+            self._library.clear_folder_cover(place)
+            self._switch_background()
+        elif parts == self._current_scope_parts():
             self._bg_spec = None
             self._bg_label.hide()
         self.window().statusBar().showMessage(f"Background cleared for {label}", 4000)
@@ -5347,9 +5372,9 @@ class BookshelfView(QWidget):
             return
         auto = None
         if not self._bg_spec:
-            comic = self._library.last_read_comic()
+            comic = None if self._folder_backdrop else self._library.last_read_comic()
             comic = comic or next((t._comic for t in self._ordered_tiles if isinstance(t, ComicTile)), None)
-            auto = comic.file_path if comic else self._last_backdrop
+            auto = self._folder_backdrop or (comic.file_path if comic else self._last_backdrop)
             self._last_backdrop = auto
             if auto is None:
                 self._bg_label.hide()

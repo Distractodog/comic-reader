@@ -1343,6 +1343,43 @@ class Library:
                 (folder_path, cover_path),
             )
 
+    def _picture_of(self, path: str, inside: list[Comic], overrides: dict[str, str]) -> str | None:
+        """The cover *path* shows: the chosen one, else that of the first comic in it,
+        or of the folder this comic lies in. *inside*: its comics, the nearest first."""
+        if path in overrides:
+            return overrides[path]
+        first = next((c for c in inside if c.cover_path), None)
+        if first is None:
+            return None
+        between = [str(p) for p in Path(first.file_path).parents if str(p) != path and (not path or is_inside(str(p), path))]
+        return next((overrides[p] for p in reversed(between) if p in overrides), first.cover_path)
+
+    def folder_picture(self, folder_path: str | None = None) -> tuple[str | None, Comic | None]:
+        """The cover a folder shows (None: the Library page) and the comic it is from.
+        It is also the background inside that folder, as in Cover."""
+        path = folder_path or self.home_folder() or ""
+        overrides = self._folder_cover_overrides()
+        inside = [] if path in overrides else sorted(
+            (c for c in self.get_unsorted_comics() if not path or is_inside(_parent_dir(c.file_path), path)),
+            key=lambda c: (len(parts := Path(c.file_path).parts), [natural_key(p) for p in parts]))
+        cover = self._picture_of(path, inside, overrides)
+        row = cover and self._conn.execute("SELECT * FROM comics WHERE cover_path = ? LIMIT 1", (cover,)).fetchone()
+        return cover, _row_to_comic(row) if row else None
+
+    def went_into(self, folder_path: str) -> None:
+        """As in Cover: a folder of folders shows the one last gone into. One with a
+        picture of its own (a comic lying in it, an image) keeps that."""
+        cover, _ = self.folder_picture(folder_path)
+        overrides, home, place = self._folder_cover_overrides(), self.home_folder() or "", folder_path
+        while cover and os.path.isfile(cover) and place and place != home:
+            place = self.parent_in_tree(place) or home
+            if place in overrides:
+                comic = self.folder_picture(place)[1]
+                if comic is None or _parent_dir(comic.file_path) == place:
+                    cover = overrides[place]
+            if overrides.get(place) != cover:
+                self.set_folder_cover(place, cover)
+
     def clear_folder_cover(self, folder_path: str) -> None:
         with self.transaction() as cur:
             cur.execute(
@@ -1980,7 +2017,7 @@ class Library:
             inside.sort(key=lambda pair: pair[1])       # its own comics first, then the deeper ones
             folders.append(Folder(
                 path=path, name=folder_name(path), comic_count=len(inside),
-                cover_path=overrides.get(path) or next((c.cover_path for c, _ in inside if c.cover_path), None),
+                cover_path=self._picture_of(path, [c for c, _ in inside], overrides),
                 read_count=sum(c.read_status == "read" for c, _ in inside),
             ))
         return sorted(folders, key=lambda f: natural_key(f.name))

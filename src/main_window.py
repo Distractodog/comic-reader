@@ -1386,6 +1386,7 @@ class MainWindow(QMainWindow):
         if self._stack.currentIndex() == 0 and not self._bookshelf.is_busy():
             self._library_version = self._library.data_version()
             self._bookshelf.refresh_in_place()
+            self._bookshelf._switch_background()
 
     def _sync_translate_button(self) -> None:
         translator, comic_id = self._bookshelf.translator, self._current_comic_id

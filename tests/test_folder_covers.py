@@ -1,0 +1,97 @@
+"""A folder's cover is also the background inside it, as in Cover. Run: python -m unittest discover tests"""
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+import test_tags_and_mcp as base
+import cover_choices
+from library import Library
+from main_window import MainWindow
+from PyQt6.QtGui import QImage
+
+HOME = Path(base.HOME.name, "Covers")
+FILES = ["Many/A/a1.cbz", "Many/A/a2.cbz", "Many/B/b1.cbz", "Many/B/b2.cbz", "Mixed/m.cbz", "Mixed/In/i.cbz"]
+
+
+class Covers(unittest.TestCase):
+    def setUp(self):
+        self.lib = Library()
+        self.addCleanup(self.lib.close)
+        with self.lib.transaction() as cur:
+            cur.execute("DELETE FROM comics")
+            cur.execute("DELETE FROM folder_covers")
+        self.cover = {}
+        (HOME / "pictures").mkdir(parents=True, exist_ok=True)
+        for name in FILES:
+            comic = self.lib.add_comic(str(HOME / name), page_count=3, file_size=1, source_folder=str(HOME))
+            stem = Path(name).stem
+            self.cover[stem] = str(HOME / "pictures" / f"{stem}.png")
+            QImage(8, 12, QImage.Format.Format_RGB32).save(self.cover[stem])
+            self.lib.set_cover_path(comic, self.cover[stem])
+
+    def tiles(self, *folder):
+        return {f.name: Path(f.cover_path).stem for f in self.lib.get_subfolders(str(HOME.joinpath(*folder)))}
+
+    def inside(self, *folder):
+        cover, comic = self.lib.folder_picture(str(HOME.joinpath(*folder)) if folder else None)
+        self.assertEqual(comic.cover_path, cover)
+        return Path(cover).stem
+
+    def test_the_tile_and_the_page_inside_have_one_picture(self):
+        self.lib.set_folder_cover(str(HOME / "Many" / "A"), self.cover["a2"])
+        self.assertEqual(self.tiles(), {"Many": "a2", "Mixed": "m"})
+        self.assertEqual(self.tiles("Many"), {"A": "a2", "B": "b1"})
+        self.assertEqual([self.inside("Many"), self.inside("Many", "A"), self.inside("Mixed")], ["a2", "a2", "m"])
+
+    def test_a_folder_of_folders_shows_the_one_last_gone_into(self):
+        self.lib.went_into(str(HOME / "Many" / "B"))
+        self.assertEqual((self.tiles(), self.inside()), ({"Many": "b1", "Mixed": "m"}, "b1"))
+        self.lib.set_folder_cover(str(HOME / "Mixed"), self.cover["m"])     # its own comic was chosen
+        self.lib.went_into(str(HOME / "Mixed" / "In"))
+        self.assertEqual((self.tiles(), self.inside()), ({"Many": "b1", "Mixed": "m"}, "m"))
+
+    def test_the_background_follows(self):
+        w = MainWindow()
+        self.addCleanup(w.close)
+        w.show()
+        base.spin(0.3)
+        shelf = w._bookshelf
+        shelf._show_comics(str(HOME / "Many"))
+        shelf._show_comics(str(HOME / "Many" / "B"))
+        self.assertEqual(Path(shelf._folder_backdrop).stem, "b1")
+        shelf._set_background(self.cover["b2"])
+        self.assertEqual(Path(shelf._folder_backdrop).stem, "b2")
+        shelf._on_back_clicked()
+        self.assertEqual((self.tiles("Many")["B"], Path(shelf._folder_backdrop).stem), ("b2", "b2"))
+        shelf._on_back_clicked()
+        self.assertEqual(Path(shelf._folder_backdrop).stem, "b2")
+        shelf._show_comics(str(HOME / "Many" / "B"))
+        self.assertTrue(shelf._scope_has_own_background())
+        shelf._clear_background()
+        self.assertEqual(Path(shelf._folder_backdrop).stem, "b1")
+
+    def test_choices_are_taken_over_from_cover(self):
+        with tempfile.TemporaryDirectory() as state:
+            with closing(sqlite3.connect(Path(state, "_books.db"))) as db:
+                db.execute("CREATE TABLE Book (Id TEXT, FullPath TEXT)")
+                db.executemany("INSERT INTO Book VALUES (?, ?)", [(Path(f).stem.upper(), str(HOME / f)) for f in FILES])
+                db.commit()
+            books = lambda *names: "<Books>" + "".join(f'<Book Id="{n}"/>' for n in names) + "</Books>"
+            Path(state, "_library.xml").write_text(
+                f'<Library><Folders/><Shelf Id="r" BackgroundSourceId="many"><Shelves>'
+                f'<Shelf Id="MANY" BackgroundSourceId="B"><Shelves>'
+                f'<Shelf Id="a" BackgroundSourceId="0"><Shelves/>{books("a2", "a1")}</Shelf>'
+                f'<Shelf Id="b" BackgroundSourceId="b2"><Shelves/>{books("b1", "b2")}</Shelf></Shelves><Books/></Shelf>'
+                f'<Shelf Id="x" BackgroundSourceId="gone"><Shelves/>{books("m")}</Shelf></Shelves><Books/></Shelf></Library>')
+            self.lib.set_folder_cover(str(HOME / "Mixed"), self.cover["i"])     # chosen in Dokusha: stays
+            self.assertEqual(cover_choices.take_over(self.lib, Path(state)), 4)
+        self.assertEqual((self.inside(), self.tiles()), ("b2", {"Many": "b2", "Mixed": "i"}))
+        self.assertEqual(self.tiles("Many"), {"A": "a2", "B": "b2"})
+
+
+setUpModule = base.setUpModule
+
+if __name__ == "__main__":
+    unittest.main()

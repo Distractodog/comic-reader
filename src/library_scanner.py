@@ -8,6 +8,8 @@ import time
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
+import cover_choices
+from app_info import app_settings
 from archive_handler import open_comic
 from comicinfo import parse_comicinfo
 from epub_book import EpubBook, is_text_epub
@@ -128,6 +130,13 @@ class LibraryRefresher(QThread):
         moved = self._library.follow_renamed_files()
         if self._find_gone() or moved:
             self.changed.emit()
+        if not app_settings().value("took_covers_from_cover", False, type=bool):
+            try:
+                if cover_choices.take_over(self._library):
+                    app_settings().setValue("took_covers_from_cover", True)
+                    self.changed.emit()
+            except Exception:
+                pass            # Cover's files are not as expected: the folders keep their first comic
         for folder in self._library.library_roots():
             if self.isInterruptionRequested():
                 return
