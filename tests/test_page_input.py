@@ -80,12 +80,15 @@ class PageInput(unittest.TestCase):
         v, before = self.v, self.v._shown_scale()
         self.assertAlmostEqual(before, 0.4, 2)
         self.wheel(120, mods=Qt.KeyboardModifier.ControlModifier)
-        self.assertAlmostEqual(v._shown_scale(), before * 1.2, 2)
-        for _ in range(8):
+        base.spin(0.4)
+        self.assertAlmostEqual(v._shown_scale(), before * 1.1, 2)
+        for _ in range(12):
             self.wheel(120, mods=Qt.KeyboardModifier.ControlModifier)
+        base.spin(0.4)
         spot = v.mapToScene(300, 200)
         part = spot.x() / v.sceneRect().width(), spot.y() / v.sceneRect().height()
         self.wheel(120, mods=Qt.KeyboardModifier.ControlModifier, at=(300, 200))
+        base.spin(0.4)
         spot = v.mapToScene(300, 200)
         now = spot.x() / v.sceneRect().width(), spot.y() / v.sceneRect().height()
         self.assertAlmostEqual(part[0], now[0], 2)
@@ -93,17 +96,20 @@ class PageInput(unittest.TestCase):
         self.assertEqual(v.base_fit, FitMode.FIT_PAGE)
         for _ in range(20):
             self.wheel(-120, mods=Qt.KeyboardModifier.ControlModifier)
+        base.spin(0.4)
         self.assertEqual(v.fit_mode, FitMode.FIT_PAGE)
         self.assertEqual(self.turns, [])
 
     def test_a_new_page_is_shown_whole(self):
         self.v.zoom_in()
+        base.spin(0.4)
         self.page()
         self.assertEqual(self.v.fit_mode, FitMode.FIT_PAGE)
 
     def test_drag_moves_a_zoomed_page_and_does_not_turn_it(self):
         for _ in range(8):
             self.v.zoom_in()
+        base.spin(0.4)
         bar = self.v.verticalScrollBar()
         start = bar.value()
         self.mouse(QEvent.Type.MouseButtonPress, 300)
@@ -112,6 +118,17 @@ class PageInput(unittest.TestCase):
         self.mouse(QEvent.Type.MouseButtonRelease, 200)
         self.assertAlmostEqual(bar.value(), start + 100, delta=2)
         self.assertEqual(self.turns, [])
+
+    def test_a_click_shows_the_rest_of_a_tall_page_first(self):
+        self.v.set_fit_mode(FitMode.FIT_WIDTH)
+        self.page()                         # 600 hidden: two steps of 300
+        seen = []
+        for _ in range(3):
+            self.mouse(QEvent.Type.MouseButtonPress, 300)
+            self.mouse(QEvent.Type.MouseButtonRelease, 300)
+            base.spin(0.6)
+            seen.append((self.v.verticalScrollBar().value(), len(self.turns)))
+        self.assertEqual(seen, [(300, 0), (600, 0), (600, 1)])
 
     def test_fast_clicks_each_turn_a_page(self):
         for _ in range(2):              # Windows calls every second press a double click

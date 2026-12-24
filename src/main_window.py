@@ -230,7 +230,7 @@ class _ComicOpenWorker(QThread):
                             images[i] = img
                 # Very tall pages are a strip, meant to be scrolled.
                 sizes = [page_size(reader.get_page_bytes(i)) for i in {count // 2, count * 3 // 4}]
-                reader.is_strip = all(s.height() > 2.5 * s.width() > 0 for s in sizes)
+                reader.is_strip = all(height > 2.5 * width for width, height in sizes)
             except Exception:
                 pass  # cache misses fall back to the normal decode path
         self.done.emit(self._gen, reader, images, "")
@@ -297,6 +297,47 @@ class _ElidedLabel(QLabel):
 
     def minimumSizeHint(self):
         return QSize(40, 20)
+
+
+class _PageDim(QWidget):
+    """Darkens the page while the bars are up, so they stand out. Lets clicks through."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+        self._level = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(260)
+        self._anim.valueChanged.connect(self._set)
+        parent.installEventFilter(self)
+
+    def show_dim(self, on: bool, animated: bool) -> None:
+        self._anim.stop()
+        goal = 0.75 if on else 0.0
+        if on:
+            self.setGeometry(self.parentWidget().rect())
+            self.show()
+            self.raise_()
+        if animated:
+            self._anim.setStartValue(self._level)
+            self._anim.setEndValue(goal)
+            self._anim.start()
+        else:
+            self._set(goal)
+
+    def _set(self, level) -> None:
+        self._level = float(level)
+        self.setVisible(self._level > 0 or self._anim.state() == QVariantAnimation.State.Running)
+        self.update()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize:
+            self.setGeometry(obj.rect())
+        return False
+
+    def paintEvent(self, event):
+        QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, round(255 * self._level)))
 
 
 class _ReaderBar(QWidget):
@@ -1031,8 +1072,11 @@ class MainWindow(QMainWindow):
 
         # Reading-mode state (spread is session-only; webtoon + manga persist per-comic)
         self._spread_mode: bool = True
+        self._reading_fills_screen = sys.platform == "win32"
+        self._filled_for_reading = False
         self._shown = 1             # how many pages are on screen
         self._before: int | None = None
+        self._key_at = self._stepped_at = 0.0
         self._late = QTimer(self, interval=8)   # shows a page as soon as it is decoded
         self._late.timeout.connect(self._show_late)
         self._webtoon_mode: bool = False
@@ -1089,6 +1133,7 @@ class MainWindow(QMainWindow):
         # _settings_view is a floating overlay on _content, not a stack page.
 
         # Instant loading screen + background archive opening.
+        self._page_dim = _PageDim(self._stack)
         self._loading_overlay = _LoadingOverlay(self._stack)
         self._open_gen = 0
         self._open_worker: _ComicOpenWorker | None = None
@@ -1296,6 +1341,8 @@ class MainWindow(QMainWindow):
             self.statusBar().setVisible(False)
 
         self.setAcceptDrops(True)
+        if sys.platform == "win32":
+            self._start_like_cover()
         self._restore_window_state()
 
         if prefs.get_bool(prefs.SIDEBAR_EXPANDED):
@@ -1317,6 +1364,17 @@ class MainWindow(QMainWindow):
         self._mend_timer = QTimer(self, singleShot=True, interval=1500)
         self._mend_timer.timeout.connect(self._cover_mender.start)
         self._mend_timer.start()
+
+    def _start_like_cover(self) -> None:
+        """Once: one page at full width that changes at once, as in Cover.
+        The Fit and page buttons, and Settings, change it afterwards."""
+        if self._settings.value("starts_like_cover", False, type=bool):
+            return
+        prefs.set_value(prefs.DEFAULT_FIT, "width")
+        prefs.set_value(prefs.DEFAULT_SPREAD, False)
+        prefs.set_value(prefs.PAGE_ANIM, False)
+        self._library.use_full_width()
+        self._settings.setValue("starts_like_cover", True)
 
     def _show_mended_covers(self) -> None:
         if self._stack.currentIndex() == 0 and not self._bookshelf.is_busy():
@@ -1627,12 +1685,12 @@ class MainWindow(QMainWindow):
 
         next_page = QAction("&Next Page", self)
         next_page.setShortcuts(_shortcuts("next_page"))
-        next_page.triggered.connect(self.next_page)
+        next_page.triggered.connect(lambda: self._step(1))
         nav_menu.addAction(next_page)
 
         prev_page = QAction("&Previous Page", self)
         prev_page.setShortcuts(_shortcuts("prev_page"))
-        prev_page.triggered.connect(self.prev_page)
+        prev_page.triggered.connect(lambda: self._step(-1))
         nav_menu.addAction(prev_page)
 
         first = QAction("&First Page", self)
@@ -1771,7 +1829,9 @@ class MainWindow(QMainWindow):
             self._hide_reader_bar(animated=False)
             self._reader_footer.setVisible(False)
             self._thumb_strip.setVisible(False)
+            self._page_dim.show_dim(False, animated=False)
             self._stack.setCurrentIndex(0)
+            self._leave_reading()
             self._show_sidebar()
             self.setWindowTitle(APP_DISPLAY_NAME)
 
@@ -1798,8 +1858,10 @@ class MainWindow(QMainWindow):
             self._hide_reader_bar(animated=False)
             self._reader_footer.setVisible(False)
             self._thumb_strip.setVisible(False)
+            self._page_dim.show_dim(False, animated=False)
             self._bookshelf.refresh()
             self._stack.setCurrentIndex(0)
+            self._leave_reading()
             self._show_sidebar()
         self._fade_switch(do_switch)
         self.setWindowTitle(APP_DISPLAY_NAME)
@@ -2371,7 +2433,7 @@ class MainWindow(QMainWindow):
     def _finish_open_comic(self, path: str, images: dict | None = None) -> None:
         self._settings.setValue("last_dir", str(Path(path).parent))
         title = Path(path).stem
-        self.setWindowTitle(f"{APP_DISPLAY_NAME} — {title}")
+        self._set_reading_title(title)
         self._reader_bar.set_title(title)
         self._reader_bar.set_comic_tools_visible(True)
         # Reset session state
@@ -2485,6 +2547,7 @@ class MainWindow(QMainWindow):
         # right away so the reader keeps preparing (webtoon pages decode, the
         # preloader warms neighbors) while the loading screen is still up.
         self._stack.setCurrentIndex(target_index)
+        self._enter_reading()
         self._hide_sidebar()
         self._chrome_hidden = True
         self._apply_reading_chrome()
@@ -2529,7 +2592,7 @@ class MainWindow(QMainWindow):
 
         self._settings.setValue("last_dir", str(Path(path).parent))
         title = book.title or Path(path).stem
-        self.setWindowTitle(f"{APP_DISPLAY_NAME} — {title}")
+        self._set_reading_title(title)
         self._reader_bar.set_title(title)
         self._reader_bar.set_comic_tools_visible(False)
         self._reader_bar.set_translate("")
@@ -2575,6 +2638,7 @@ class MainWindow(QMainWindow):
 
         def do_switch():
             self._stack.setCurrentIndex(3)
+            self._enter_reading()
             self._hide_sidebar()
             self._chrome_hidden = False
             self._apply_reading_chrome()
@@ -2687,6 +2751,26 @@ class MainWindow(QMainWindow):
             return False
         return self._effective_progress_page() >= page_count - 1
 
+    def _step(self, direction: int) -> None:
+        """Arrow keys, Space and Page Up/Down: the next part of the page, then the next page."""
+        now = time.monotonic()
+        held, self._key_at = now - self._key_at < 0.07, now     # the keyboard repeating a held key
+        view = self._webtoon_viewer if self._webtoon_mode else self.viewer
+        if held and not self._ebook_mode:
+            # Held down, pages pass at a pace that can be followed, and stop at the end.
+            if view.is_gliding() or now - self._stepped_at < 0.12:
+                return
+        self._stepped_at = now
+        if not self._ebook_mode and self._reader and view.step(direction):
+            return
+        if held and direction > 0 and self._is_at_last_page():
+            return
+        if self._webtoon_mode:
+            if direction > 0 and not self._advance_to_next_comic():
+                self._open_neighbor_comic(forward=True)
+            return
+        self.next_page() if direction > 0 else self.prev_page()
+
     def next_page(self):
         if self._ebook_mode:
             self._ebook_viewer.next_page()
@@ -2778,11 +2862,15 @@ class MainWindow(QMainWindow):
         self.seek_to_page(value)
 
     def _on_seek_preview(self, value: int) -> None:
-        """Live-update the footer's page number while dragging, without navigating.
+        """Follow the slider while it is dragged: the page, and its number.
 
         Replaces the old page-number-on-the-handle tooltip.
         """
         page = value
+        if not self._webtoon_mode and self._reader:
+            start = self._spread_start(page) if self._spread_mode else page
+            if start != self._current_page:
+                self.seek_to_page(page)
         self._reader_footer.set_current(page + 1)
         if self._thumb_strip.isVisible():
             self._thumb_strip.set_preview(page)
@@ -2978,6 +3066,7 @@ class MainWindow(QMainWindow):
             return
 
         hidden = self._chrome_hidden
+        self._page_dim.show_dim(not hidden and not self._ebook_mode, animated)
         if hidden:
             self._hide_reader_bar(animated=animated)
         else:
@@ -3223,6 +3312,24 @@ class MainWindow(QMainWindow):
             self._close_settings()
         self._bookshelf.show_tags()
 
+    def _set_reading_title(self, title: str) -> None:
+        # Windows adds the program's name behind it by itself.
+        self.setWindowTitle(title if sys.platform == "win32" else f"{APP_DISPLAY_NAME} — {title}")
+
+    def _enter_reading(self) -> None:
+        """On Windows reading fills the screen, unless a window was chosen (F11)."""
+        if (self._reading_fills_screen and not self.isFullScreen()
+                and not self._settings.value("read_in_window", False, type=bool)):
+            self._was_maximized = self.isMaximized()
+            self._filled_for_reading = True
+            self.showFullScreen()
+            self._window_fullscreen = True
+
+    def _leave_reading(self) -> None:
+        if self._filled_for_reading:
+            self._filled_for_reading = False
+            self._exit_window_fullscreen()
+
     def _exit_window_fullscreen(self) -> None:
         if not self.isFullScreen():
             return
@@ -3235,6 +3342,9 @@ class MainWindow(QMainWindow):
 
     def _toggle_window_fullscreen(self) -> None:
         """F11: true OS fullscreen — hides the Windows taskbar and title bar."""
+        if self._is_reading_view():
+            self._settings.setValue("read_in_window", self.isFullScreen())
+            self._filled_for_reading = not self.isFullScreen()
         if self.isFullScreen():
             self._exit_window_fullscreen()
             return
@@ -3368,6 +3478,8 @@ class MainWindow(QMainWindow):
         geom = self._settings.value("geometry")
         if geom:
             self.restoreGeometry(geom)
+            if self.isFullScreen():     # closed while reading; the library opens in a window
+                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowFullScreen)
         if self.isMaximized() or self.isFullScreen():
             return
         # The title bar must be on a screen: a display may be gone since last time.

@@ -3,21 +3,18 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import (
-    QEasingCurve, QEvent, QPropertyAnimation, Qt, QThread, QTimer, pyqtSignal,
+    QEvent, Qt, QThread, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from preloader import decode
 from smooth_scroll import SmoothWheelScroller
-from viewer import CLICK_ZONE_FRACTION  # center band = same as single-page reader
+from viewer import click_zone
 
 _BUFFER_PX = 600     # pixels above/below viewport to preload
 _RETAIN_RADIUS = 10  # keep full-res images within ±N pages of the current page
 _CLICK_MOVE_TOL = 6  # max px of movement for a press+release to count as a click
-_EDGE_SCROLL_FRACTION = 0.9   # left/right edge click scrolls down ~a full screen
-                              # (slight overlap so you don't lose your place)
-_EDGE_SCROLL_MS = 520         # smooth-scroll animation duration
 
 
 class _Spinner(QWidget):
@@ -146,7 +143,6 @@ class WebtoonViewer(QScrollArea):
         self._pending_start: int | None = None
         self._pending_fraction: float = 0.0  # offset into _pending_start to restore
         self._press_pos = None  # left-button press position, for click detection
-        self._scroll_anim: QPropertyAnimation | None = None  # smooth edge-scroll
 
         # Generation counter: stale loader signals are dropped without blocking
         self._loader: _PageLoader | None = None
@@ -172,7 +168,7 @@ class WebtoonViewer(QScrollArea):
         self._render_timer.timeout.connect(self._flush_renders)
 
         self.verticalScrollBar().valueChanged.connect(self._on_scroll)
-        self._smooth_wheel = SmoothWheelScroller(self)
+        self._smooth_wheel = SmoothWheelScroller(self, notch_share=0.2)
 
     # ----- Event filter for mouse tracking -----
 
@@ -181,7 +177,7 @@ class WebtoonViewer(QScrollArea):
             etype = event.type()
             if etype == QEvent.Type.MouseMove:
                 self.mouse_moved.emit(int(event.position().y()))
-            elif (etype == QEvent.Type.MouseButtonPress
+            elif (etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
                     and event.button() == Qt.MouseButton.LeftButton):
                 self._press_pos = event.position()
             elif (etype == QEvent.Type.MouseButtonRelease
@@ -192,16 +188,11 @@ class WebtoonViewer(QScrollArea):
                 pos = event.position()
                 moved = (pos - start).manhattanLength()
                 if moved <= _CLICK_MOVE_TOL:  # a click, not a drag-scroll
-                    w = self.viewport().width()
-                    x = pos.x()
-                    if w * CLICK_ZONE_FRACTION <= x <= w * (1 - CLICK_ZONE_FRACTION):
-                        # Center band toggles the reader chrome — matching the
-                        # single-page reader's dead zone.
+                    zone = click_zone(pos.x(), self.viewport().width())
+                    if zone == 0:
                         self.center_clicked.emit()
                     else:
-                        # The edges scroll by part of a screen: left up, right down.
-                        back = x < w * CLICK_ZONE_FRACTION
-                        self._scroll_by_fraction(-_EDGE_SCROLL_FRACTION if back else _EDGE_SCROLL_FRACTION)
+                        self.step(zone)
         return super().eventFilter(obj, event)
 
     # ----- Public API -----
@@ -288,27 +279,12 @@ class WebtoonViewer(QScrollArea):
             self._tops.append(y)
             y += self._labels[i].height() + spacing
 
-    def _scroll_by_fraction(self, fraction: float) -> None:
-        """Smoothly scroll down by *fraction* of the viewport height."""
-        sb = self.verticalScrollBar()
-        self._smooth_wheel.stop()
-        delta = int(self.viewport().height() * fraction)
-        # Stack rapid clicks onto the in-flight animation's destination so each
-        # tap advances another step instead of restarting from the same spot.
-        anim = self._scroll_anim
-        if anim is not None and anim.state() == QPropertyAnimation.State.Running:
-            base = anim.endValue()
-        else:
-            base = sb.value()
-        target = max(sb.minimum(), min(sb.maximum(), base + delta))
+    def step(self, direction: int) -> bool:
+        """Scroll on by most of a screen. False at the end of the strip."""
+        return self._smooth_wheel.glide_by(direction * 0.8 * self.viewport().height(), 450)
 
-        anim = QPropertyAnimation(sb, b"value", self)
-        anim.setDuration(_EDGE_SCROLL_MS)
-        anim.setStartValue(sb.value())
-        anim.setEndValue(target)
-        anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self._scroll_anim = anim
-        anim.start()
+    def is_gliding(self) -> bool:
+        return self._smooth_wheel.is_gliding()
 
     def _scroll_to(self, page_index: int) -> None:
         if 0 <= page_index < len(self._labels):

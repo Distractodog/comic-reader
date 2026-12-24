@@ -2261,6 +2261,11 @@ class Library:
 
     # ----- Per-comic reading settings -----
 
+    def use_full_width(self) -> None:
+        """Show every comic that still has the old standard fit at full width."""
+        with self.transaction() as cur:
+            cur.execute("UPDATE comics SET fit_mode = 'width' WHERE fit_mode = 'page'")
+
     def set_reading_mode(self, comic_id: int, mode: str) -> None:
         if mode not in ("single", "webtoon"):
             raise ValueError(f"Invalid reading_mode: {mode!r}")

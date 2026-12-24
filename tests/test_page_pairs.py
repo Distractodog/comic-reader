@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 import test_tags_and_mcp as base
+import prefs
 from library_scanner import LibraryScanner
 from main_window import MainWindow
 from PyQt6.QtCore import QBuffer, QIODevice
@@ -30,6 +31,8 @@ class PagePairs(unittest.TestCase):
         self.addCleanup(self.w.close)       # runs first: Windows keeps open files
         self.w.show()
         base.spin(0.3)
+        prefs.set_value(prefs.DEFAULT_SPREAD, True)
+        prefs.set_value(prefs.DEFAULT_FIT, "page")
         self.folder = Path(self.w._library.get_all_comics()[0].file_path).parent
 
     def open(self, name, sizes):
@@ -77,11 +80,43 @@ class PagePairs(unittest.TestCase):
         self.open("strip", [(300, 1500)] * 5)
         self.assertTrue(self.w._webtoon_mode)
         self.assertEqual(self.w._stack.currentIndex(), 2)
+        self.w._step(1)
+        base.spin(0.6)
+        view = self.w._webtoon_viewer
+        self.assertAlmostEqual(view.verticalScrollBar().value(), 0.8 * view.viewport().height(), delta=3)
         self.w._toggle_webtoon()
         path = self.w._reader.file_path
         self.w.load_file(path)
         base.spin(1)
         self.assertFalse(self.w._webtoon_mode)
+
+    def test_reading_fills_the_screen_and_the_library_does_not(self):
+        self.w._reading_fills_screen = True
+        self.open("full", [(400, 600)] * 3)
+        self.assertTrue(self.w.isFullScreen())
+        self.w._toggle_reading_chrome()
+        base.spin(0.4)
+        self.assertTrue(self.w._page_dim.isVisible())
+        self.w._back_to_library()
+        base.spin(0.8)
+        self.assertFalse(self.w.isFullScreen())
+        self.assertFalse(self.w._page_dim.isVisible())
+
+    def test_a_held_key_stops_at_the_end(self):
+        self.open("held", [(400, 600)] * 12)
+        for _ in range(60):
+            self.w._step(1)
+            base.spin(0.033)
+        self.assertTrue(self.w._is_at_last_page())
+        self.assertIn("held", self.w._reader.file_path)
+
+    def test_every_comic_starts_at_full_width_once(self):
+        self.w._start_like_cover()
+        self.assertEqual({c.fit_mode for c in self.w._library.get_all_comics()}, {"width"})
+        self.assertFalse(prefs.get_bool(prefs.DEFAULT_SPREAD))
+        prefs.set_value(prefs.DEFAULT_SPREAD, True)
+        self.w._start_like_cover()
+        self.assertTrue(prefs.get_bool(prefs.DEFAULT_SPREAD))
 
     def test_the_first_window_fits_the_screen(self):
         self.w._settings.remove("geometry")

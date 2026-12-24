@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 import time
 
-from PyQt6.QtCore import Qt, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QThread, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolTip, QWidget
 
@@ -13,7 +13,15 @@ import themes
 from preloader import decode
 from smooth_scroll import SmoothWheelScroller
 
-CLICK_ZONE_FRACTION = 0.30  # left/right 30% = nav zones, middle 40% = dead zone
+BACK_ZONE, FORWARD_ZONE = 0.18, 0.26    # of the width; a click between them shows the bars
+
+
+def click_zone(x: float, width: float, rtl: bool = False) -> int:
+    """What a click at *x* does: -1 back, 1 forward, 0 neither."""
+    left, right = (FORWARD_ZONE, BACK_ZONE) if rtl else (BACK_ZONE, FORWARD_ZONE)
+    side = -1 if x < width * left else 1 if x > width * (1 - right) else 0
+    return -side if rtl else side
+
 _SLIDE_DURATION_MS = 120
 
 
@@ -88,7 +96,7 @@ class WheelTurns:
         self._last = now
         x, y = angle.x(), angle.y()
         if self.is_notch(angle):
-            if now - self._turned < 0.08:
+            if now - self._turned < 0.025:
                 return 0
             self._turned = now
             return 1 if y < 0 else -1
@@ -158,9 +166,15 @@ class ComicViewer(QGraphicsView):
         self._press: QPointF | None = None
         self._dragging = False
         self._turns = WheelTurns()
-        self._glide = SmoothWheelScroller(self)
+        self._glide = SmoothWheelScroller(self, notch_share=0.2)
         self.viewport().removeEventFilter(self._glide)      # wheelEvent decides when it may scroll
         self._scrolled_at = 0.0
+        self._zooming = False
+        self._zoom_anim = QVariantAnimation(self)
+        self._zoom_anim.setDuration(250)
+        self._zoom_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._zoom_anim.valueChanged.connect(lambda size: size and self._zoom_to(size))
+        self._zoom_anim.finished.connect(self._on_zoomed)
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
         self._idle.setInterval(2000)
@@ -236,6 +250,7 @@ class ComicViewer(QGraphicsView):
         )
 
         self._glide.stop()
+        self._stop_zooming()
         self._source_pixmap = pixmap
         self._display_key = None
         self._fit_mode = self._base_fit     # a new page starts unzoomed
@@ -267,7 +282,7 @@ class ComicViewer(QGraphicsView):
         part = {FitMode.ACTUAL_SIZE: min(1.0 / dpr, self._zoom_factor), FitMode.FIT_WIDTH: by_w,
                 FitMode.FIT_HEIGHT: by_h}.get(self._fit_mode, min(by_w, by_h))
         disp, key = src, ("src",)
-        if part * dpr != 1.0:
+        if part * dpr != 1.0 and not self._zooming:
             w, h = max(1, int(src.width() * part * dpr)), max(1, int(src.height() * part * dpr))
             key, disp = (w, h, dpr), src.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio, smooth)
         if key == self._display_key:
@@ -315,6 +330,7 @@ class ComicViewer(QGraphicsView):
 
     def restore_view_state(self, fit_mode: FitMode, zoom: float) -> None:
         """Restore saved fit mode + zoom without the zoom-reset that set_fit_mode does."""
+        self._stop_zooming()
         self._fit_mode = self._base_fit = fit_mode
         self._zoom_factor = float(zoom)
         if self._has_image:
@@ -322,6 +338,7 @@ class ComicViewer(QGraphicsView):
             self._apply_fit()
 
     def set_fit_mode(self, mode: FitMode):
+        self._stop_zooming()
         self._fit_mode = self._base_fit = mode
         self._zoom_factor = 1.0
         self._apply_display_pixmap()
@@ -343,29 +360,62 @@ class ComicViewer(QGraphicsView):
         """The chosen fit, whatever the page is zoomed to right now."""
         return self._base_fit
 
+    def _smallest_scale(self) -> float:
+        """All the way out is the chosen fit again."""
+        src, view = self._source_pixmap, self.viewport()
+        by_w, by_h = view.width() / src.width(), view.height() / src.height()
+        return {FitMode.FIT_WIDTH: by_w, FitMode.FIT_HEIGHT: by_h}.get(self._base_fit, min(by_w, by_h))
+
     def _zoom_by(self, factor: float, at: QPointF | None = None) -> None:
         """Zoom from what is on screen, keeping the point under the pointer in place."""
         src = self._source_pixmap
         if not self._has_image or src is None or src.isNull():
             return
         self._glide.stop()
+        running = self._zoom_anim.state() == QVariantAnimation.State.Running
+        aim = self._zoom_anim.endValue() if running else self._shown_scale()
+        self._zoom_anim.stop()
         view = self.viewport()
-        at = at or QPointF(view.width() / 2, view.height() / 2)
-        whole = min(view.width() / src.width(), view.height() / src.height())
-        size = self._shown_scale() * factor
+        self._zoom_at = at or QPointF(view.width() / 2, view.height() / 2)
         rect = self._scene.sceneRect()
-        point = self.mapToScene(at.toPoint())
-        x, y = point.x() / rect.width(), point.y() / rect.height()
-        if size <= whole * 1.01:            # all the way out is the whole page again
-            self._fit_mode, self._zoom_factor = FitMode.FIT_PAGE, 1.0
-        else:
-            self._fit_mode, self._zoom_factor = FitMode.ACTUAL_SIZE, min(size, max(4.0, whole * 8))
+        point = self.mapToScene(self._zoom_at.toPoint())
+        self._zoom_spot = point.x() / rect.width(), point.y() / rect.height()
+        least = self._smallest_scale()
+        self._zooming = True
+        self._zoom_anim.setStartValue(float(self._shown_scale()))
+        self._zoom_anim.setEndValue(float(max(least, min(aim * factor, max(4.0, least * 8)))))
+        self._zoom_anim.start()
+
+    def _zoom_to(self, size: float) -> None:
+        self._fit_mode, self._zoom_factor = FitMode.ACTUAL_SIZE, size
         self._apply_display_pixmap()
         self._apply_fit()
-        rect = self._scene.sceneRect()
+        rect, (x, y), at = self._scene.sceneRect(), self._zoom_spot, self._zoom_at
         now = self.mapFromScene(QPointF(x * rect.width(), y * rect.height()))
         for bar, move in ((self.horizontalScrollBar(), now.x() - at.x()), (self.verticalScrollBar(), now.y() - at.y())):
             bar.setValue(round(bar.value() + move))
+
+    def _on_zoomed(self) -> None:
+        self._zooming = False       # sharp again: scaled once, for the size reached
+        size = self._zoom_anim.endValue()
+        self._zoom_to(size)
+        if size <= self._smallest_scale() * 1.005 and self._base_fit != FitMode.ACTUAL_SIZE:
+            at = self.verticalScrollBar().value()
+            self._fit_mode, self._zoom_factor = self._base_fit, 1.0
+            self._apply_display_pixmap()
+            self._apply_fit()
+            self.verticalScrollBar().setValue(at)
+
+    def _stop_zooming(self) -> None:
+        self._zoom_anim.stop()
+        self._zooming = False
+
+    def step(self, direction: int) -> bool:
+        """Show the next part of a page taller than the screen. False at its end."""
+        return self._has_image and self._glide.step(direction)
+
+    def is_gliding(self) -> bool:
+        return self._glide.is_gliding()
 
     def reset_zoom(self):
         self._fit_mode = FitMode.ACTUAL_SIZE
@@ -392,24 +442,16 @@ class ComicViewer(QGraphicsView):
                 self._dragging = False
                 self._show_pointer(event.position().x())
                 return
-            x = press.x()
-            w = self.viewport().width()
-            left_edge = w * CLICK_ZONE_FRACTION
-            right_edge = w * (1 - CLICK_ZONE_FRACTION)
-            if self._click_nav and x < left_edge:
-                (self.page_forward if self._rtl else self.page_back).emit()
-                return
-            elif self._click_nav and x > right_edge:
-                (self.page_back if self._rtl else self.page_forward).emit()
-                return
-            elif left_edge <= x <= right_edge:
+            zone = click_zone(press.x(), self.viewport().width(), self._rtl)
+            if zone == 0:
                 self.center_clicked.emit()
-                return
+            elif self._click_nav and not self.step(zone):
+                self._turn(zone, at_end=zone < 0)
+            return
         super().mouseReleaseEvent(event)
 
     def _show_pointer(self, x: float) -> None:
-        w = self.viewport().width()
-        side = self._click_nav and not w * CLICK_ZONE_FRACTION <= x <= w * (1 - CLICK_ZONE_FRACTION)
+        side = self._click_nav and click_zone(x, self.viewport().width(), self._rtl)
         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if side else Qt.CursorShape.ArrowCursor)
         self._idle.start()
 
@@ -472,7 +514,7 @@ class ComicViewer(QGraphicsView):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             delta = event.angleDelta().y()
             if delta:
-                self._zoom_by(1.2 ** (delta / 120), event.position())
+                self._zoom_by(1.1 ** (delta / 120), event.position())
             event.accept()
             return
         if event.pixelDelta().isNull() and event.phase() == Qt.ScrollPhase.NoScrollPhase:
