@@ -17,8 +17,10 @@ class Kinds(unittest.TestCase):
             with zipfile.ZipFile(zipped, "w") as z:
                 z.writestr("1.jpg", b"one")
                 z.writestr("ComicInfo.xml", "<ComicInfo><Title>Rain</Title></ComicInfo>")
+            page = Path(home, "1.jpg")
+            page.write_bytes(b"two")
             with py7zr.SevenZipFile(seven, "w") as z:
-                z.writestr(b"two", "1.jpg")
+                z.write(page, "1.jpg")
             for path, kind, data in ((zipped, CBZReader, b"one"), (seven, CB7Reader, b"two")):
                 with open_comic(str(path)) as reader:
                     self.assertIsInstance(reader, kind)
