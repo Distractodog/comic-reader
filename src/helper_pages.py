@@ -207,7 +207,7 @@ class _Table(QTreeWidget):
             f"QHeaderView::section {{ background: {c['app_bg']}; color: {c['text_secondary']}; border: none;"
             f" border-bottom: 1px solid {c['border']}; padding: 6px 8px; }}"
             f"QTreeWidget::indicator {{ width: 14px; height: 14px; border: 1px solid {c['text_secondary']}; background: transparent; }}"
-            f"QTreeWidget::indicator:checked {{ background: {c['accent']}; border-color: {c['accent']}; }}")
+            f"QTreeWidget::indicator:checked {{ background: {c['accent']}; border-color: {c['accent']}; image: {themes._picture('ui-check.png')}; }}")
         self.itemChanged.connect(lambda *_: self.ticks_changed.emit())
 
     def fill(self, rows: list[tuple], ticked) -> None:
@@ -919,9 +919,9 @@ class TidyPage(Page):
             if not folders:
                 self.add(_text("Add a folder of comics to the library first."))
                 return
-            self.add(_text("Books of one series with slightly different names are not seen as a series. Dokusha can give them matching names. First I make a copy of your comics folder. Only the copy gets new names."))
+            self.add(_text("Books of one series with slightly different names are not seen as a series. Dokusha can give them matching names. It copies your comics folder first, and only the copy gets new names."))
             for f in folders:
-                self.add(_row(_button(f"Copy {f}".replace("&", "&&"), lambda f=f: self.call("/tidy/measure", {"folder": f}, lambda m: self._measured(f, m)))))
+                self.add(_row(_button(f"Copy the folder {Path(f).name}".replace("&", "&&"), lambda f=f: self.call("/tidy/measure", {"folder": f}, lambda m: self._measured(f, m)))))
         else:
             self.add(_text(f"{'Space-saving copy' if copy['linked'] else 'Copy'}: {copy['to']}"))
             if s["errorCount"]:
