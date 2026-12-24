@@ -16,6 +16,7 @@ from PyQt6.QtCore import (
     QPoint,
     QPointF,
     QPropertyAnimation,
+    QRect,
     QRectF,
     QSettings,
     QThread,
@@ -3367,23 +3368,20 @@ class MainWindow(QMainWindow):
         geom = self._settings.value("geometry")
         if geom:
             self.restoreGeometry(geom)
-        # Saved geometry can land the window off-screen after a display change,
-        # which looks like the app never opened (Dock keeps bouncing).
-        screens = QApplication.screens()
-        if screens:
-            frame = self.frameGeometry()
-            on_screen = any(
-                s.availableGeometry().intersects(frame) for s in screens
-            )
-            if not on_screen:
-                sg = QApplication.primaryScreen().availableGeometry()
-                w = max(self.width(), 800)
-                h = max(self.height(), 600)
-                self.resize(w, h)
-                self.move(
-                    sg.x() + max(0, (sg.width() - w) // 2),
-                    sg.y() + max(0, (sg.height() - h) // 2),
-                )
+        if self.isMaximized() or self.isFullScreen():
+            return
+        # The title bar must be on a screen: a display may be gone since last time.
+        # The first window opens in the middle of the main screen, never larger than it.
+        frame = self.frameGeometry()
+        bar = QRect(frame.x() + 60, frame.y(), max(1, frame.width() - 120), 30)
+        if geom and any(s.availableGeometry().contains(bar.topLeft())
+                        or s.availableGeometry().contains(bar.topRight()) for s in QApplication.screens()):
+            return
+        free = QApplication.primaryScreen().availableGeometry()
+        w, h = min(self.width(), round(free.width() * 0.94)), min(self.height(), round(free.height() * 0.9))
+        self.move(free.topLeft())       # sizes follow the scale of the screen the window is on
+        self.resize(w, h)
+        self.move(free.x() + (free.width() - w) // 2, free.y() + (free.height() - h) // 2)
 
     def changeEvent(self, event):
         super().changeEvent(event)

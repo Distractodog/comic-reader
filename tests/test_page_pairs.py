@@ -24,15 +24,17 @@ def picture(width, height):
 
 class PagePairs(unittest.TestCase):
     def setUp(self):
+        self.made = []
+        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in self.made])
         self.w = MainWindow()
-        self.addCleanup(self.w.close)
+        self.addCleanup(self.w.close)       # runs first: Windows keeps open files
         self.w.show()
         base.spin(0.3)
         self.folder = Path(self.w._library.get_all_comics()[0].file_path).parent
 
     def open(self, name, sizes):
         path = self.folder / f"{name}.cbz"
-        self.addCleanup(path.unlink, missing_ok=True)
+        self.made.append(path)
         with zipfile.ZipFile(path, "w") as z:
             for i, size in enumerate(sizes):
                 z.writestr(f"{i:03}.png", picture(*size))
@@ -80,6 +82,13 @@ class PagePairs(unittest.TestCase):
         self.w.load_file(path)
         base.spin(1)
         self.assertFalse(self.w._webtoon_mode)
+
+    def test_the_first_window_fits_the_screen(self):
+        self.w._settings.remove("geometry")
+        window = MainWindow()
+        self.addCleanup(window.close)
+        free = window.screen().availableGeometry()
+        self.assertTrue(free.contains(window.geometry()), (free, window.geometry()))
 
     def test_covers_are_all_made_again(self):
         LibraryScanner(self.w._library, self.folder).run()
