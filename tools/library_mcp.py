@@ -357,12 +357,14 @@ def _match_tags(lib: Library, names: list[str]) -> tuple[list[str], dict]:
 @mcp.tool()
 def find_comics(
     text: str = "", tags: list[str] | None = None, without_tags: list[str] | None = None,
-    status: str = "", untagged: bool = False, limit: int = 25, skip: int = 0,
+    status: str = "", untagged: bool = False, files: list[str] | None = None,
+    limit: int = 25, skip: int = 0,
 ) -> dict:
     """Find comics. text matches title, series, author, file name or tag.
     tags: only comics that have ALL of these. without_tags: leave out comics
     with ANY of these. status: 'unread', 'in_progress', 'read' or 'favorite'.
-    untagged: only comics without tags. Returns the total and up to `limit`
+    untagged: only comics without tags. files: only comics with these full file
+    paths. Returns the total and up to `limit`
     comics with id, title, status and tags; use `skip` for the next ones."""
     if status not in ("", "unread", "in_progress", "read", "favorite"):
         return {"error": "status must be 'unread', 'in_progress', 'read' or 'favorite'"}
@@ -372,6 +374,9 @@ def find_comics(
         if unknown or unknown_not:
             return {"error": "These tags do not exist.", "did_you_mean": {**unknown, **unknown_not}}
         comics = lib.search_library(text)[1] if text.strip() else lib.get_all_comics()
+        if files is not None:
+            paths = {_same_path(f) for f in files}
+            comics = [c for c in comics if _same_path(c.file_path) in paths]
         for tag in want:
             ids = {c.id for c in lib.get_comics_with_tag(tag)}
             comics = [c for c in comics if c.id in ids]
@@ -421,23 +426,29 @@ def add_tags(comic_ids: list[int], tags: list[str], allow_new: bool = False) -> 
 
 
 @mcp.tool()
-def add_tags_by_file(files: dict[str, list[str]]) -> dict:
-    """Add tags to comics given by their full file path, for example
-    {"C:/Comics/Title.cbz": ["Horror"]}. New tags are created. Files that are
+def change_tags_by_file(
+    add: dict[str, list[str]], remove: dict[str, list[str]] | None = None
+) -> dict:
+    """Add and take off tags for comics given by their full file path, for
+    example {"C:/Comics/Title.cbz": ["Horror"]}. New tags are created. Files
     not in the library are listed under not_in_library and left alone."""
+    remove = remove or {}
     changed, missing = 0, []
     with _lib() as lib:
         by_path = {_same_path(c.file_path): c.id for c in lib.get_all_comics()}
-        for file, tags in files.items():
+        for file in dict.fromkeys([*add, *remove]):
             comic_id = by_path.get(_same_path(file))
             if comic_id is None:
                 missing.append(file)
                 continue
             have = {t.lower() for t in lib.get_tags_for_comic(comic_id)}
-            new = [t for t in tags if t.strip() and t.strip().lower() not in have]
+            new = [t for t in add.get(file, []) if t.strip() and t.strip().lower() not in have]
+            gone = [t for t in remove.get(file, []) if t.strip().lower() in have]
+            if gone:
+                lib.remove_tags_from_comics([comic_id], gone)
             if new:
                 lib.add_tags_to_comics([comic_id], new)
-                changed += 1
+            changed += bool(new or gone)
     return {"ok": True, "comics_changed": changed, "not_in_library": missing}
 
 
@@ -594,7 +605,7 @@ def get_comic_page(
 
 _SIMPLE = {
     "find_comics", "get_comic", "count_tags", "add_tags", "remove_tags",
-    "list_shelves", "add_comics_to_shelf", "set_read_status",
+    "list_shelves", "add_comics_to_shelf", "set_read_status", "change_tags_by_file",
 }
 
 

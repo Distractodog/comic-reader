@@ -197,7 +197,7 @@ class Mcp(Base):
             ("add_comics_to_shelf", {"comic_ids": [a, b], "shelf_name": "To read"}),
             ("add_comics_to_shelf", {"comic_ids": [c], "shelf_name": "to READ"}),
         ])
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 9)
         self.assertFalse(any("delete" in n for n in names))
         self.assertEqual(out[0]["did_you_mean"], {"horor": ["Horror"]})
         self.assertEqual(out[1]["tags"][str(b)], ["Fresh", "Horror"])
