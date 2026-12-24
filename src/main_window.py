@@ -864,7 +864,7 @@ class _Sidebar(QWidget):
         self.translations_clicked.emit()
 
     def _on_page(self, key: str, clicked) -> None:
-        self._close_search_input()
+        self._leave()
         self.set_active(key)
         clicked.emit()
 
