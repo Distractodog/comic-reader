@@ -1,5 +1,6 @@
 """Comics whose path is longer than Windows normally allows are found, opened and kept."""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,9 @@ class LongPaths(unittest.TestCase):
             self.assertEqual(library.follow_renamed_files(), 1)
             self.assertTrue(library.comic_exists(str(renamed)))
             library._conn.close()
+            # Python's Windows rmtree cannot reliably remove children beyond MAX_PATH.
+            if os.name == "nt":
+                shutil.rmtree(on_disk(root, always=True))
 
     @unittest.skipUnless(os.name == "nt", "Windows paths")
     def test_there_and_back(self):

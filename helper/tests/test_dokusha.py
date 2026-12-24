@@ -11,7 +11,8 @@ from unittest import mock
 from comichelper import chat, dokusha, library as lib
 
 SOURCE = Path(__file__).resolve().parents[2]
-PYTHON = Path(sys.executable)
+APP_PYTHON = Path(os.environ.get('LOCALAPPDATA', '')) / 'Dokusha' / 'venv' / 'Scripts' / 'python.exe'
+PYTHON = APP_PYTHON if os.name == 'nt' and APP_PYTHON.is_file() else Path(sys.executable)
 NAMES = ['Steel Fang 1', 'Steel Fang 2', 'Quiet Garden', '日本 [Kuro]']
 MAKE = '''import sys; sys.path.insert(0, sys.argv[1] + "/src")
 from PyQt6.QtCore import QCoreApplication

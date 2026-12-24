@@ -18,10 +18,10 @@ class TidyTest(unittest.TestCase):
         for name in names:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(name)
+            path.write_text(name, encoding='utf-8')
 
     def tree(self, root):
-        return {str(p.relative_to(root)): p.read_text() for p in root.rglob('*') if p.is_file()}
+        return {p.relative_to(root).as_posix(): p.read_text(encoding='utf-8') for p in root.rglob('*') if p.is_file()}
 
     def copied(self, linked=False):
         work = tidy.Tidy(self.base / 'tidy.json')
@@ -34,7 +34,7 @@ class TidyTest(unittest.TestCase):
         return work, Path(work.saved['to'])
 
     def suggested(self):
-        return {f['old']: g['name'] + f['tail'] for g in tidy.plan(self.root) for f in g['files']}
+        return {Path(f['old']).as_posix(): g['name'] + f['tail'] for g in tidy.plan(self.root) for f in g['files']}
 
     def test_names(self):
         self.add('A/[Grp] naruto c5.cbz', 'B/Naruto - Chapter 012.5 - The Fight [HQ].cbz', 'B/Naruto Vol. 3 Ch. 100.cbr', 'Akira.cbz', 'Room 101.cbz',
@@ -55,6 +55,7 @@ class TidyTest(unittest.TestCase):
     def test_copy_rename_undo_leaves_originals_alone(self):
         for linked in (False, True):
             with self.subTest(linked=linked):
+                self.root = self.base / ('Comics linked' if linked else 'Comics copy')
                 self.add('A/Foo 1.cbz', 'B/foo c2.cbz', 'B/foo ch 2.cbz', 'B/note.txt', 'Pics ch 1/1.jpg', 'Pics ch 1/2.jpg', 'Pics ch 1/3.jpg', 'Pics ch 2.cbz', 'Akira.cbz')
                 before = self.tree(self.root)
                 work, copy = self.copied(linked)

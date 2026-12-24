@@ -183,12 +183,15 @@ class Store:
         """(key or None, stamp, stat). The stamp tells whether the file changed."""
         info = long(path).stat()
         folder = stat.S_ISDIR(info.st_mode)
-        stamp = f'folder {info.st_mtime_ns}' if folder else f'{info.st_size} {info.st_mtime_ns}'
+        identity = f'{info.st_dev} {info.st_ino}'
+        stamp = f'folder {identity} {info.st_mtime_ns}' if folder else f'{identity} {info.st_size} {info.st_mtime_ns}'
         old = self.files.get(str(path))
         if old and old[0] == stamp:
             return old[1], stamp, info
+        # File identity distinguishes a real rename from an unrelated file with
+        # the same size and coarse timestamp on Windows.
         same = self.stamps.get(stamp, ())
-        if len(same) == 1 and not folder:      # moved or renamed: size and time to the fraction of a second are unchanged
+        if len(same) == 1:
             key = next(iter(same))
             self._remember(path, stamp, key)
             return key, stamp, info
