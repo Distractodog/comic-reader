@@ -239,6 +239,9 @@ class _ComicOpenWorker(QThread):
 class _ReaderTool(QPushButton):
     """Reader button: a drawn icon with its name beside it."""
 
+    # How wide each icon is drawn; the words start 8 after it.
+    ICON_W = {"bookmark": 15, "favorite": 19, "page": 13, "more": 16, "translate": 19}
+
     def __init__(self, kind: str, text: str = "", tip: str = "", parent=None):
         super().__init__(parent)
         self._kind = kind
@@ -246,18 +249,25 @@ class _ReaderTool(QPushButton):
         self._show_words = bool(text)
         self._on = False
         self.setToolTip(tip or text)
-        self.setFixedHeight(48)
+        self.setFixedHeight(_ReaderBar.HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet("background: transparent; border: none;")
         self._fit()
 
+    def _icon_w(self) -> int:
+        return self.ICON_W.get(self._kind.removesuffix("_on"), 20)
+
     def _fit(self) -> None:
-        words = QFontMetrics(themes.ui_font(14)).horizontalAdvance(self._words) + 14
-        self.setFixedWidth(48 + (words if self._show_words else 0))
+        words = QFontMetrics(themes.ui_font(14)).horizontalAdvance(self._words) + 8
+        self.setFixedWidth(24 + self._icon_w() + (words if self._show_words else 0))
         self.update()
 
     def set_words(self, text: str) -> None:
         self._words = text
+        self._fit()
+
+    def set_kind(self, kind: str) -> None:
+        self._kind = kind
         self._fit()
 
     def show_words(self, on: bool) -> None:
@@ -270,47 +280,43 @@ class _ReaderTool(QPushButton):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        c = themes.active()
         if self._on:
-            p.fillRect(self.rect(), QColor(c["accent_dark"]))
+            p.fillRect(self.rect(), QColor(themes.active()["accent_dark"]))
         if self.underMouse():
             p.fillRect(self.rect(), QColor(128, 128, 128, 70))
-        color = "#ffffff" if self._on else c["text"]
-        icons.draw(p, self._kind, 24, self.height() / 2, color, 18)
+        icons.draw(p, self._kind, 12 + self._icon_w() / 2, self.height() / 2, "#ffffff", 22.5)
         if self._show_words:
-            p.setPen(QColor(color))
+            p.setPen(QColor("#ffffff"))
             p.setFont(themes.ui_font(14))
-            p.drawText(self.rect().adjusted(44, 0, 0, 0),
+            p.drawText(self.rect().adjusted(20 + self._icon_w(), 0, 0, 0),
                        int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self._words)
 
 
-class _ElidedLabel(QLabel):
-    """One line of text that ends in an ellipsis instead of pushing buttons away."""
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setFont(self.font())
-        p.setPen(QColor(themes.active()["text"]))
-        text = QFontMetrics(self.font()).elidedText(
-            self.text(), Qt.TextElideMode.ElideRight, self.width())
-        p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
-
-    def minimumSizeHint(self):
-        return QSize(40, 20)
-
-
 class _PageDim(QWidget):
-    """Darkens the page while the bars are up, so they stand out. Lets clicks through."""
+    """Darkens the page while the bars are up and shows which comic it is. Lets clicks through."""
+
+    COVER_W, COVER_H, GAP, BOX_H = 160, 230, 20, 63
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.hide()
         self._level = 0.0
+        self._title = ""
+        self._cover = QPixmap()
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(260)
         self._anim.valueChanged.connect(self._set)
+        self._anim.finished.connect(lambda: self.setVisible(self._level > 0))
         parent.installEventFilter(self)
+
+    def set_comic(self, title: str, cover_path: str | None) -> None:
+        self._title = title
+        cover = QPixmap(cover_path) if cover_path else QPixmap()
+        if not cover.isNull():
+            cover = themes.fit_pixmap(cover, self.COVER_W, self.COVER_H, self)
+        self._cover = cover
+        self.update()
 
     def show_dim(self, on: bool, animated: bool) -> None:
         self._anim.stop()
@@ -337,20 +343,36 @@ class _PageDim(QWidget):
         return False
 
     def paintEvent(self, event):
-        QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, round(255 * self._level)))
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(0, 0, 0, round(255 * self._level)))
+        if not self._title:
+            return
+        p.setOpacity(min(1.0, self._level / 0.75))
+        middle = (self.width() + _Sidebar.COLLAPSED_W) / 2
+        top = (self.height() - self.COVER_H - self.GAP - self.BOX_H) / 2
+        if not self._cover.isNull():
+            p.drawPixmap(QPointF(middle - self.COVER_W / 2, top), self._cover)
+        font = themes.ui_font(20)
+        p.setFont(font)
+        room = self.width() - _Sidebar.COLLAPSED_W - 160
+        words = QFontMetrics(font).elidedText(self._title, Qt.TextElideMode.ElideRight, room)
+        wide = QFontMetrics(font).horizontalAdvance(words) + 70
+        box = QRectF(middle - wide / 2, top + self.COVER_H + self.GAP, wide, self.BOX_H)
+        p.fillRect(box, QColor(0, 0, 0, 238))
+        p.setPen(QColor("#ffffff"))
+        p.drawText(box, int(Qt.AlignmentFlag.AlignCenter), words)
 
 
 class _ReaderBar(QWidget):
-    """Top bar shown while reading — back, title and reader tools."""
-    back_clicked = pyqtSignal()
+    """Top bar shown while reading, right of the icon rail."""
     menu_requested = pyqtSignal()
     bookmark_requested = pyqtSignal()
     fit_requested = pyqtSignal()
     page_mode_requested = pyqtSignal()
     manga_requested = pyqtSignal()
     translate_requested = pyqtSignal()
-    fullscreen_requested = pyqtSignal()
-    HEIGHT = 48
+    favorite_requested = pyqtSignal()
+    HEIGHT = 50
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -368,40 +390,36 @@ class _ReaderBar(QWidget):
             layout.addWidget(btn)
             return btn
 
-        self._back_btn = tool("back", "", "Back to library", self.back_clicked)
-        self._title = _ElidedLabel()
-        self._title.setFont(themes.ui_font(15, QFont.Weight.Bold))
-        self._title.setStyleSheet("background: transparent;")
-        layout.addWidget(self._title, 1)
+        self._menu_btn = tool("more", "", "More", self.menu_requested)
         self._translate_btn = tool("translate", "Translate", "Make an English copy", self.translate_requested)
         self._translate_btn.hide()
-        self._bookmark_btn = tool("bookmark", "Bookmark", "Bookmarks", self.bookmark_requested)
-        self._fit_btn = tool("fit", "Fit both", "Fit image", self.fit_requested)
-        self._page_mode_btn = tool("pages", "Two pages", "Page layout", self.page_mode_requested)
+        layout.addStretch(1)
+        self._bookmark_btn = tool("bookmark", "Bookmarks", "", self.bookmark_requested)
+        self._favorite_btn = tool("favorite", "Favorite", "", self.favorite_requested)
+        self._fit_btn = tool("fit_width", "Fit width", "Fit image", self.fit_requested)
+        self._page_mode_btn = tool("page", "One page", "Page layout", self.page_mode_requested)
         self._manga_btn = tool("manga", "Manga mode", "Read right to left", self.manga_requested)
-        self._fullscreen_btn = tool("fullscreen", "", "Fullscreen", self.fullscreen_requested)
-        self._menu_btn = tool("more", "", "More", self.menu_requested)
         self.hide()
 
-    def set_title(self, title: str):
-        self._title.setText(title)
-
-    def set_state(self, *, bookmarked: bool, fit: str, pages: str, manga: bool) -> None:
+    def set_state(self, *, bookmarked: bool, favorite: bool, fit: str, pages: str, manga: bool) -> None:
         """Name the settings in use on the buttons themselves."""
-        self._bookmark_btn.set_on(bookmarked)
+        self._bookmark_btn.set_kind("bookmark_on" if bookmarked else "bookmark")
+        self._favorite_btn.set_kind("favorite_on" if favorite else "favorite")
+        self._fit_btn.set_kind({"Fit width": "fit_width", "Fit height": "fit_height"}.get(fit, "fit"))
         self._fit_btn.set_words(fit)
+        self._page_mode_btn.set_kind("pages" if pages == "Two pages" else "page")
         self._page_mode_btn.set_words(pages)
         self._manga_btn.set_on(manga)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for btn in (self._translate_btn, self._bookmark_btn, self._fit_btn,
+        for btn in (self._translate_btn, self._bookmark_btn, self._favorite_btn, self._fit_btn,
                     self._page_mode_btn, self._manga_btn):
             btn.show_words(self.width() >= 900)
 
     def set_comic_tools_visible(self, visible: bool) -> None:
         """Bookmarks/fit/page/manga only apply to image comics, not text EPUBs."""
-        for btn in (self._bookmark_btn, self._fit_btn,
+        for btn in (self._bookmark_btn, self._favorite_btn, self._fit_btn,
                     self._page_mode_btn, self._manga_btn):
             btn.setVisible(visible)
 
@@ -428,7 +446,7 @@ class _ReaderBar(QWidget):
         return self._btn_global_pos(self._page_mode_btn)
 
     def apply_theme(self, c: dict):
-        self.setStyleSheet(f"#ReaderBar {{ background: {c['reader_bar_bg']}; border: none; }}")
+        self.setStyleSheet("#ReaderBar { background: #000000; border: none; }")
         self.update()
 
 
@@ -698,6 +716,7 @@ class _Sidebar(QWidget):
     translations_clicked = pyqtSignal()
     ask_clicked = pyqtSignal()
     organize_clicked = pyqtSignal()
+    search_clicked = pyqtSignal()
     search_changed = pyqtSignal(str)
     search_closed = pyqtSignal()
     settings_clicked = pyqtSignal()
@@ -763,6 +782,20 @@ class _Sidebar(QWidget):
         self._btn_bookmarks.clicked.connect(self._on_bookmarks)
         panel_layout.addWidget(self._btn_bookmarks)
 
+        self._btn_search = self._make_item("", "Search", kind="search")
+        self._btn_search.clicked.connect(self._on_search)
+        panel_layout.addWidget(self._btn_search)
+
+        # Search field — hidden until Search is clicked.
+        self._search_input = QLineEdit()
+        self._search_input.setPlaceholderText("Search…")
+        self._search_input.setClearButtonEnabled(True)
+        self._search_input.textChanged.connect(self.search_changed)
+        self._search_input.installEventFilter(self)
+        self._search_input.hide()
+        panel_layout.addWidget(self._search_input)
+
+        # Dokusha's own pages.
         self._btn_tags = self._make_item("", "Tags", kind="tag")
         self._btn_tags.clicked.connect(self._on_tags)
         panel_layout.addWidget(self._btn_tags)
@@ -780,30 +813,17 @@ class _Sidebar(QWidget):
         self._btn_translations.hide()  # shown when Manga Drop is installed
         panel_layout.addWidget(self._btn_translations)
 
-        self._btn_search = self._make_item("", "Search", kind="search")
-        self._btn_search.clicked.connect(self._on_search)
-        panel_layout.addWidget(self._btn_search)
-
-        # Search field — hidden until Search is clicked.
-        self._search_input = QLineEdit()
-        self._search_input.setPlaceholderText("Search…")
-        self._search_input.setClearButtonEnabled(True)
-        self._search_input.textChanged.connect(self.search_changed)
-        self._search_input.installEventFilter(self)
-        self._search_input.hide()
-        panel_layout.addWidget(self._search_input)
-
         panel_layout.addStretch(1)
 
-        # Fullscreen + Settings sit at the very bottom of the panel.
-        self._btn_fullscreen = self._make_item("", "Fullscreen", kind="fullscreen")
-        self._btn_fullscreen.clicked.connect(self.fullscreen_clicked.emit)
-        panel_layout.addWidget(self._btn_fullscreen)
-
+        # Fullscreen and Settings sit at the very bottom, under a line.
         self._settings_separator = QFrame()
         self._settings_separator.setFrameShape(QFrame.Shape.HLine)
         self._settings_separator.setFixedHeight(1)
         panel_layout.addWidget(self._settings_separator)
+
+        self._btn_fullscreen = self._make_item("", "Fullscreen", kind="fullscreen")
+        self._btn_fullscreen.clicked.connect(self.fullscreen_clicked.emit)
+        panel_layout.addWidget(self._btn_fullscreen)
 
         self._btn_settings = self._make_item("", "Settings", kind="settings")
         self._btn_settings.clicked.connect(self._on_settings)
@@ -811,8 +831,8 @@ class _Sidebar(QWidget):
 
         self._top_buttons = [self._btn_hamburger]
         self._panel_buttons = [
-            self._btn_home, self._btn_reading, self._btn_bookmarks, self._btn_tags,
-            self._btn_ask, self._btn_organize, self._btn_translations, self._btn_search,
+            self._btn_home, self._btn_reading, self._btn_bookmarks, self._btn_search,
+            self._btn_tags, self._btn_ask, self._btn_organize, self._btn_translations,
         ]
         self._panel_buttons.append(self._btn_fullscreen)
         self._panel_buttons.append(self._btn_settings)
@@ -929,6 +949,7 @@ class _Sidebar(QWidget):
         clicked.emit()
 
     def _on_search(self):
+        self.search_clicked.emit()
         self._search_active = True
         self.set_expanded(True)
         self._search_input.show()
@@ -959,6 +980,10 @@ class _Sidebar(QWidget):
         return super().eventFilter(obj, event)
 
     # ----- public API -----
+
+    def set_fullscreen(self, on: bool) -> None:
+        self._btn_fullscreen._kind = "window" if on else "fullscreen"
+        self._btn_fullscreen.update()
 
     def set_active(self, key: str) -> None:
         """key is 'library' or 'currently_reading' (or '' for none)."""
@@ -1176,13 +1201,12 @@ class MainWindow(QMainWindow):
         self._thumb_strip_opacity.setOpacity(1.0)
 
         self._reader_bar = _ReaderBar()
-        self._reader_bar.back_clicked.connect(self._back_to_library)
         self._reader_bar.bookmark_requested.connect(self._show_bookmark_menu)
         self._reader_bar.fit_requested.connect(self._show_fit_menu)
         self._reader_bar.page_mode_requested.connect(self._show_page_mode_menu)
         self._reader_bar.manga_requested.connect(self._toggle_manga)
         self._reader_bar.translate_requested.connect(self._translate_current)
-        self._reader_bar.fullscreen_requested.connect(self._toggle_window_fullscreen)
+        self._reader_bar.favorite_requested.connect(self._toggle_favorite)
         self._reader_bar_opacity = QGraphicsOpacityEffect(self._reader_bar)
         self._reader_bar.setGraphicsEffect(self._reader_bar_opacity)
         self._reader_bar_opacity.setOpacity(1.0)
@@ -1201,6 +1225,7 @@ class MainWindow(QMainWindow):
         self._reader_bar_target_visible = False
         self._chrome_hidden = False
         self._window_fullscreen = False
+        self._is_favorite = False
 
         content = QWidget()
         self._content = content
@@ -1219,15 +1244,17 @@ class MainWindow(QMainWindow):
         self._reader_footer.setParent(content)
 
         self._sidebar = _Sidebar()
-        self._sidebar.home_clicked.connect(self._go_home)
-        self._sidebar.currently_reading_clicked.connect(
-            self._show_currently_reading
-        )
-        self._sidebar.bookmarks_clicked.connect(self._show_bookmarks)
-        self._sidebar.tags_clicked.connect(self._show_tags)
-        self._sidebar.translations_clicked.connect(self._show_translations)
-        self._sidebar.ask_clicked.connect(lambda: self._show_page("ask"))
-        self._sidebar.organize_clicked.connect(lambda: self._show_page("make"))
+        for signal, action in (
+            (self._sidebar.home_clicked, self._go_home),
+            (self._sidebar.currently_reading_clicked, self._show_currently_reading),
+            (self._sidebar.bookmarks_clicked, self._show_bookmarks),
+            (self._sidebar.tags_clicked, self._show_tags),
+            (self._sidebar.translations_clicked, self._show_translations),
+            (self._sidebar.ask_clicked, lambda: self._show_page("ask")),
+            (self._sidebar.organize_clicked, lambda: self._show_page("make")),
+            (self._sidebar.search_clicked, lambda: None),
+        ):
+            signal.connect(lambda a=action: self._from_rail(a))
         self._bookshelf.fill_more_menu = self._fill_more_menu
         self._sidebar.search_changed.connect(self._bookshelf.search)
         self._sidebar.search_closed.connect(self._bookshelf.clear_search)
@@ -1264,6 +1291,15 @@ class MainWindow(QMainWindow):
         )
         container.installEventFilter(self)
         self._position_sidebar_overlay()
+
+        # While reading, the rail comes and goes with the bars.
+        self._rail_opacity = QGraphicsOpacityEffect(self._sidebar)
+        self._sidebar.setGraphicsEffect(self._rail_opacity)
+        self._rail_opacity.setEnabled(False)
+        self._rail_anim = QPropertyAnimation(self._rail_opacity, b"opacity", self)
+        self._rail_anim.setDuration(260)
+        self._rail_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._rail_anim.finished.connect(self._on_rail_anim_finished)
 
         # Prev/next comic covers float over the top edge of the reader footer.
         # They're children of `content` (not the footer) so they aren't clipped
@@ -1316,7 +1352,6 @@ class MainWindow(QMainWindow):
         self._seek_bar.preview.connect(self._on_seek_preview)
         self._reader_footer.prev_comic_clicked.connect(self._open_prev_comic)
         self._reader_footer.next_comic_clicked.connect(self._open_next_comic)
-        self._reader_footer.neighbor_hovered.connect(self._position_footer_thumbs)
         self._reader_bar.menu_requested.connect(self._show_reader_menu)
         self._thumb_strip.page_selected.connect(self.seek_to_page)
         self._webtoon_viewer.page_changed.connect(self._on_webtoon_page_changed)
@@ -1428,6 +1463,8 @@ class MainWindow(QMainWindow):
         # Beside the open menu, not under it. The page still fills the space
         # behind the menu, so the library does not show through at the top.
         left = _Sidebar.EXPANDED_W - _Sidebar.COLLAPSED_W if self._sidebar.is_open() else 0
+        if self._is_reading_view():     # no room is kept for the rail while reading
+            left += _Sidebar.COLLAPSED_W
         self._settings_view.setContentsMargins(left, 0, 0, 0)
         self._settings_view.setGeometry(0, 0, content.width(), content.height())
         self._settings_view.raise_()
@@ -1437,10 +1474,11 @@ class MainWindow(QMainWindow):
         content = getattr(self, "_content", None)
         if content is None:
             return
-        w = content.width()
+        x = _Sidebar.COLLAPSED_W        # the rail lies over the left of the page
+        w = content.width() - x
         h = content.height()
-        self._reader_bar.setGeometry(0, 0, w, _ReaderBar.HEIGHT)
-        self._reader_footer.setGeometry(0, h - ReaderFooter.HEIGHT, w, ReaderFooter.HEIGHT)
+        self._reader_bar.setGeometry(x, 0, w, _ReaderBar.HEIGHT)
+        self._reader_footer.setGeometry(x, h - ReaderFooter.HEIGHT, w, ReaderFooter.HEIGHT)
         strip_h = max(
             self._thumb_strip.minimumHeight(),
             self._thumb_strip.height(),
@@ -1451,7 +1489,7 @@ class MainWindow(QMainWindow):
         footer_top = self._reader_footer.y()
         visible_strip_h = min(strip_h, max(0, footer_top))
         self._thumb_strip.setGeometry(
-            0,
+            x,
             max(0, footer_top - visible_strip_h),
             w,
             visible_strip_h,
@@ -1481,23 +1519,17 @@ class MainWindow(QMainWindow):
             self._reader_footer.raise_()
 
     def _position_footer_thumbs(self) -> None:
-        """Show the previous or next cover above its arrow while it is pointed at."""
+        """Put the covers of the comics before and after over the bar's corners."""
         prev_ov = getattr(self, "_prev_thumb_ov", None)
         if prev_ov is None:
             return
         footer = self._reader_footer
-        visible = footer.isVisible() and not self._reader_footer_should_hide
-        fw, fh = ReaderFooter.THUMB_W, ReaderFooter.THUMB_H
-        top = footer.y() - fh - 8
         margin = 8
-        right_x = self._content.width() - margin - fw
-        on_prev, on_next = footer.pointed_at()
-        for thumb, x, on in (
-            (self._prev_thumb_ov, margin, on_prev),
-            (self._next_thumb_ov, right_x, on_next),
-        ):
-            thumb.move(x, top)
-            thumb.setVisible(visible and on and thumb.has_cover())
+        y = self._content.height() - margin - ReaderFooter.THUMB_H
+        right_x = self._content.width() - margin - ReaderFooter.THUMB_W
+        for thumb, x in ((prev_ov, _Sidebar.COLLAPSED_W + margin), (self._next_thumb_ov, right_x)):
+            thumb.move(x, y)
+            thumb.setVisible(footer.isVisible() and thumb.has_cover())
             if thumb.isVisible():
                 thumb.raise_()
 
@@ -1525,7 +1557,46 @@ class MainWindow(QMainWindow):
             host.layout().invalidate()
             host.layout().activate()
 
+    def _from_rail(self, action) -> None:
+        """The rail works while reading too: it leaves the comic first."""
+        if self._is_reading_view():
+            self._back_to_library()
+            if action == self._go_home:
+                self._close_settings()
+                return              # back to where the comic was opened
+        action()
+
+    def _show_rail(self, on: bool, animated: bool) -> None:
+        """Show or hide the icon rail over the page being read."""
+        self._rail_anim.stop()
+        if on:
+            self._sidebar.set_active("")
+            if self._sidebar.isHidden():
+                self._rail_opacity.setOpacity(0.0)
+            self._sidebar.show()
+            self._position_sidebar_overlay()
+        elif self._sidebar.isHidden():
+            return
+        else:
+            self._sidebar.collapse()
+        if animated:
+            self._rail_opacity.setEnabled(True)
+            self._rail_anim.setStartValue(self._rail_opacity.opacity())
+            self._rail_anim.setEndValue(1.0 if on else 0.0)
+            self._rail_anim.start()
+        else:
+            self._rail_opacity.setOpacity(1.0 if on else 0.0)
+            self._on_rail_anim_finished()
+
+    def _on_rail_anim_finished(self) -> None:
+        shown = self._rail_opacity.opacity() > 0.5
+        self._rail_opacity.setEnabled(not shown)    # drawing through it costs time
+        self._sidebar.setVisible(shown)
+
     def _show_sidebar(self) -> None:
+        self._rail_anim.stop()
+        self._rail_opacity.setOpacity(1.0)
+        self._rail_opacity.setEnabled(False)
         self._set_gutter(True)
         self._sidebar.show()
         if getattr(self, "_top_chrome", None) is not None:
@@ -2041,6 +2112,11 @@ class MainWindow(QMainWindow):
         self._show_current_page(direction=0)
         self._persist_reading_settings()
 
+    def _toggle_favorite(self) -> None:
+        if self._current_comic_id is not None:
+            self._is_favorite = self._library.toggle_favorite(self._current_comic_id)
+            self._sync_reader_labels()
+
     def _toggle_manga(self) -> None:
         self._is_manga = not self._is_manga
         self.viewer.set_rtl(self._is_manga)
@@ -2056,6 +2132,7 @@ class MainWindow(QMainWindow):
                  else "Two pages" if self._spread_mode else "One page")
         self._reader_bar.set_state(
             bookmarked=self._reader is not None and self._current_page_is_bookmarked(),
+            favorite=self._is_favorite,
             fit=fit, pages=pages, manga=self._is_manga)
 
     def _not_strips(self) -> set[str]:
@@ -2205,7 +2282,7 @@ class MainWindow(QMainWindow):
         self._current_page = page
         page_count = self._reader.page_count() if self._reader else 0
         if page_count > 0:
-            self._seek_bar.set_progress((page + 1) / page_count)
+            self._seek_bar.set_page(page)
         self._reader_footer.set_current(page + 1)
         self._webtoon_save_timer.start()
 
@@ -2433,7 +2510,6 @@ class MainWindow(QMainWindow):
         self._settings.setValue("last_dir", str(Path(path).parent))
         title = Path(path).stem
         self._set_reading_title(title)
-        self._reader_bar.set_title(title)
         self._reader_bar.set_comic_tools_visible(True)
         # Reset session state
         self._thumb_strip.setVisible(False)
@@ -2441,6 +2517,8 @@ class MainWindow(QMainWindow):
 
         # Resume to saved page; apply reading settings resolved series→folder→comic
         comic = self._library.get_comic(path)
+        self._page_dim.set_comic(title, comic.cover_path if comic else None)
+        self._is_favorite = bool(comic and comic.favorite)
         _fit_mode_map = {
             "actual": FitMode.ACTUAL_SIZE,
             "width":  FitMode.FIT_WIDTH,
@@ -2592,7 +2670,7 @@ class MainWindow(QMainWindow):
         self._settings.setValue("last_dir", str(Path(path).parent))
         title = book.title or Path(path).stem
         self._set_reading_title(title)
-        self._reader_bar.set_title(title)
+        self._page_dim.set_comic("", None)
         self._reader_bar.set_comic_tools_visible(False)
         self._reader_bar.set_translate("")
         # Hide comic-only chrome.
@@ -2724,7 +2802,7 @@ class MainWindow(QMainWindow):
     def _sync_page_position(self) -> None:
         page_count = self._reader.page_count()
         if page_count > 0:
-            self._seek_bar.set_progress((self._current_page + self._shown) / page_count)
+            self._seek_bar.set_page(self._current_page + self._shown - 1)
         self._reader_footer.set_current(self._current_page + 1)
         if self._thumb_strip.isVisible():
             self._thumb_strip.set_current(self._current_page)
@@ -2908,7 +2986,8 @@ class MainWindow(QMainWindow):
             )
         self._prev_thumb_ov.set_cover(prev_comic.cover_path if prev_comic else None)
         self._next_thumb_ov.set_cover(next_comic.cover_path if next_comic else None)
-        self._reader_footer.set_nav_enabled(prev_comic is not None, next_comic is not None)
+        self._reader_footer.set_neighbors(prev_comic is not None, next_comic is not None,
+                                          self._prev_thumb_ov.has_cover(), self._next_thumb_ov.has_cover())
         self._position_footer_thumbs()
 
     def _open_neighbor_comic(self, forward: bool) -> None:
@@ -3073,6 +3152,7 @@ class MainWindow(QMainWindow):
 
         hidden = self._chrome_hidden
         self._page_dim.show_dim(not hidden and not self._ebook_mode, animated)
+        self._show_rail(not hidden, animated)
         if hidden:
             self._hide_reader_bar(animated=animated)
         else:
@@ -3124,6 +3204,9 @@ class MainWindow(QMainWindow):
         self._sidebar.set_active("settings")
         self._position_settings_overlay()
         self._settings_view.show()
+        if self._is_reading_view():
+            self._show_rail(True, animated=False)
+            self._sidebar.set_active("settings")
 
     def _close_settings(self) -> None:
         """Hide the settings overlay and return to whatever is behind it."""
@@ -3132,6 +3215,9 @@ class MainWindow(QMainWindow):
         self._settings_view.hide()
         self._bookshelf.refresh()
         self._on_folder_level_changed(self._bookshelf._current_folder is not None)
+        if self._is_reading_view():
+            self._chrome_hidden = True
+            self._apply_reading_chrome()
 
     # ----- settings handlers -----
 
@@ -3504,6 +3590,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             self._window_fullscreen = self.isFullScreen()
+            self._sidebar.set_fullscreen(self._window_fullscreen)
             if sys.platform == "darwin":
                 self.menuBar().setVisible(not self._window_fullscreen)
 

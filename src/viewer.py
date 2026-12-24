@@ -9,6 +9,7 @@ from PyQt6.QtCore import Qt, QEasingCurve, QParallelAnimationGroup, QPoint, QPoi
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolTip, QWidget
 
+import icons
 import themes
 from preloader import decode
 from smooth_scroll import SmoothWheelScroller
@@ -601,17 +602,17 @@ class SeekBar(QWidget):
     seeked = pyqtSignal(int)   # page index to jump to (on release/click)
     preview = pyqtSignal(int)  # page index under the handle while dragging
 
-    _GROOVE_H = 2    # height of the drawn groove
-    _HANDLE_D = 12   # diameter of the round handle
-    _WIDGET_H = 24   # total hit area height (fits the handle)
+    _GROOVE_H = 2.4  # thickness of the line
+    _HANDLE_D = 18   # the ring that marks the page
+    _WIDGET_H = 40   # total hit area height
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(self._WIDGET_H)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
-        self._fill, self._track = QColor("#c10606"), QColor(255, 255, 255, 70)
-        self._mark = QColor("#ffffff")
+        self._fill = QColor("#c10606")
+        self._track, self._mark = QColor(255, 255, 255, 77), QColor("#ffffff")
         self._ratio: float = 0.0
         self._drag_ratio: float | None = None
         self._page_count: int = 0
@@ -619,18 +620,17 @@ class SeekBar(QWidget):
         self._bookmarks: list[tuple[int, str | None]] = []  # (page_index, label)
         self._notes: list[tuple[int, str]] = []              # (page_index, body)
 
-    def set_colors(self, fill: QColor, text: QColor) -> None:
-        self._fill, self._mark = fill, text
-        self._track = QColor(text)
-        self._track.setAlpha(70)
+    def set_colors(self, fill: QColor) -> None:
+        self._fill = fill
         self.update()
 
     def set_page_count(self, n: int):
         self._page_count = n
         self.update()
 
-    def set_progress(self, ratio: float):
-        self._ratio = max(0.0, min(1.0, ratio))
+    def set_page(self, page: int):
+        """Put the ring at a page: the first is the far left, the last the far right."""
+        self._ratio = max(0.0, min(1.0, page / max(1, self._page_count - 1)))
         if self._drag_ratio is None:
             self.update()
 
@@ -643,20 +643,19 @@ class SeekBar(QWidget):
         self.update()
 
     def _ratio_from_x(self, x: float) -> float:
-        w = self.width()
-        return max(0.0, min(1.0, x / w)) if w > 0 else 0.0
+        r = self._HANDLE_D / 2
+        return max(0.0, min(1.0, (x - r) / max(1.0, self.width() - 2 * r)))
+
+    def _x_from_ratio(self, ratio: float) -> float:
+        r = self._HANDLE_D / 2
+        return r + ratio * (self.width() - 2 * r)
 
     def _page_from_ratio(self, ratio: float) -> int:
-        if self._page_count <= 0:
-            return 0
-        return min(self._page_count - 1, int(ratio * self._page_count))
+        return round(ratio * max(0, self._page_count - 1))
 
     def _tick_x(self, page_idx: int) -> int:
         """X position of a bookmark/note tick."""
-        total = self._page_count
-        if total <= 0:
-            return 0
-        return int(self.width() * page_idx / total)
+        return int(self._x_from_ratio(page_idx / max(1, self._page_count - 1)))
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -717,23 +716,22 @@ class SeekBar(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         w = self.width()
         cy = self._WIDGET_H / 2
-        gy = cy - self._GROOVE_H / 2
-        r = self._GROOVE_H / 2
+        dpr = self.devicePixelRatioF()      # whole screen pixels, or the line looks blurred
+        thick = round(self._GROOVE_H * dpr) / dpr
+        gy = round((cy - thick / 2) * dpr) / dpr
         ratio = self._drag_ratio if self._drag_ratio is not None else self._ratio
 
-        # Rounded groove + fill (sub-page), matching the ebook slider.
-        painter.setBrush(self._track)
-        painter.drawRoundedRect(QRectF(0, gy, w, self._GROOVE_H), r, r)
-        if ratio > 0:
-            painter.setBrush(self._fill)
-            painter.drawRoundedRect(QRectF(0, gy, w * ratio, self._GROOVE_H), r, r)
+        ring_x = self._x_from_ratio(ratio)
+        r = self._HANDLE_D / 2
+        painter.fillRect(QRectF(0, gy, max(0.0, ring_x - r + 1), thick), self._mark)
+        painter.fillRect(QRectF(ring_x + r - 1, gy, max(0.0, w - ring_x - r + 1), thick), self._track)
 
         # Bookmark ticks — white lines spanning the full widget height.
         if self._page_count > 0 and self._bookmarks:
             painter.setPen(self._mark)
             for page_idx, _ in self._bookmarks:
                 x = self._tick_x(page_idx)
-                painter.drawLine(x, 5, x, self._WIDGET_H - 5)
+                painter.drawLine(x, 12, x, self._WIDGET_H - 12)
             painter.setPen(Qt.PenStyle.NoPen)
 
         # Annotation ticks — shorter gold lines so notes and bookmarks are distinct.
@@ -741,14 +739,12 @@ class SeekBar(QWidget):
             painter.setPen(_BAR_NOTE)
             for page_idx, _ in self._notes:
                 x = self._tick_x(page_idx)
-                painter.drawLine(x, 7, x, self._WIDGET_H - 7)
+                painter.drawLine(x, 14, x, self._WIDGET_H - 14)
             painter.setPen(Qt.PenStyle.NoPen)
 
-        # A small dot at the current position, larger while pointed at or dragged.
-        big = self._hover or self._drag_ratio is not None
-        radius = self._HANDLE_D / 2 if big else self._HANDLE_D / 2 - 2
+        painter.setPen(QPen(self._mark, 2))
         painter.setBrush(self._fill)
-        painter.drawEllipse(QPointF(max(radius, min(w - radius, w * ratio)), cy), radius, radius)
+        painter.drawEllipse(QPointF(ring_x, cy), r - 1, r - 1)
 
 
 # ---------------------------------------------------------------------------
@@ -771,10 +767,7 @@ class ComicThumbButton(QLabel):
         self.setFixedSize(w, h)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        # A border + dark backing so the cover reads as floating over the page.
-        self.setStyleSheet(
-            "background: #000000; border: 2px solid rgba(0, 0, 0, 0.7);"
-        )
+        self.setStyleSheet("background: #000000;")
         self._has_cover = False
 
     def has_cover(self) -> bool:
@@ -796,112 +789,78 @@ class ComicThumbButton(QLabel):
 
 
 class _FooterJumpButton(QPushButton):
-    """Prev/next comic button with a thin stop line and matching-height arrow."""
+    """Previous or next comic."""
 
-    hovered = pyqtSignal()
-
-    def __init__(self, forward: bool, tip: str, parent=None):
+    def __init__(self, kind: str, tip: str, parent=None):
         super().__init__(parent)
-        self._forward = forward
-        self._color = QColor("#ffffff")
-        self._disabled_color = QColor("#8a7a7a")
+        self._kind = kind
         self.setFlat(True)
-        self.setFixedSize(40, 40)
-        self.is_hovered = False
+        self.setFixedSize(48, 48)
         self.setToolTip(tip)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet("background: transparent; border: none; padding: 0;")
 
-    def enterEvent(self, event):
-        self.is_hovered = True
-        self.hovered.emit()
-
-    def leaveEvent(self, event):
-        self.is_hovered = False
-        self.hovered.emit()
-
-    def set_colors(self, color: QColor, disabled: QColor) -> None:
-        self._color = color
-        self._disabled_color = disabled
-        self.update()
-
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        color = self._color if self.isEnabled() else self._disabled_color
-        pen = QPen(
-            color,
-            1.35,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-        painter.setPen(pen)
-
-        # Drawn for the right-hand side, mirrored for the left.
-        if not self._forward:
-            painter.translate(self.width(), 0)
-            painter.scale(-1, 1)
-        painter.drawPolyline([QPointF(15.5, 14), QPointF(21.5, 20), QPointF(15.5, 26)])
-        painter.drawLine(QPointF(25, 14), QPointF(25, 26))
+        color = QColor(255, 255, 255, 255 if self.isEnabled() else 77)
+        icons.draw(QPainter(self), self._kind, self.width() / 2, self.height() / 2, color)
 
 
 class ReaderFooter(QWidget):
-    """Bottom reader bar: current page, prev/next comic thumbs + buttons, seek bar, total pages."""
+    """Bottom reader bar: previous comic, page, slider, number of pages, next comic."""
 
     prev_comic_clicked = pyqtSignal()
     next_comic_clicked = pyqtSignal()
-    HEIGHT = 40
-    neighbor_hovered = pyqtSignal()
-    # Floating cover thumbnails (drawn as overlays by the owner, above this bar).
-    THUMB_W = 68
-    THUMB_H = 95
+    HEIGHT = 64
+    # Covers of the comics before and after, drawn over the bar's corners by the owner.
+    THUMB_W = 64
+    THUMB_H = 84
+    THUMB_SPACE = 64
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("ReaderFooter")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(self.HEIGHT)
         self._total = 0
+        self._accent = QColor("#c10606")
+        self._covers = (False, False)
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 0, 4, 0)
-        layout.setSpacing(10)
-
-        self._prev_btn = self._make_nav_button(False, "Previous comic")
+        self._prev_btn = _FooterJumpButton("previous", "Previous comic", self)
         self._prev_btn.clicked.connect(self.prev_comic_clicked)
-        layout.addWidget(self._prev_btn)
-
-        # Page numbers hug the progress bar (current on its left, total on its right).
-        self._page_label = QLabel("")
-        self._page_label.setMinimumWidth(32)
-        self._page_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        layout.addWidget(self._page_label)
-
-        self.seek_bar = SeekBar()
-        layout.addWidget(self.seek_bar, stretch=1)
-
-        self._total_label = QLabel("")
-        self._total_label.setMinimumWidth(32)
-        self._total_label.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        )
-        layout.addWidget(self._total_label)
-
-        self._next_btn = self._make_nav_button(True, "Next comic")
+        self._next_btn = _FooterJumpButton("next", "Next comic", self)
         self._next_btn.clicked.connect(self.next_comic_clicked)
-        layout.addWidget(self._next_btn)
+        self._page_label = QLabel("", self)
+        self._total_label = QLabel("", self)
+        for label in (self._page_label, self._total_label):
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setFont(themes.ui_font(14, QFont.Weight.Bold))
+            label.setStyleSheet("background: transparent; color: #ffffff;")
+        self.seek_bar = SeekBar(self)
 
-    def _make_nav_button(self, forward: bool, tip: str) -> QPushButton:
-        btn = _FooterJumpButton(forward, tip)
-        btn.hovered.connect(self.neighbor_hovered)
-        return btn
+    def _edges(self) -> tuple[int, int]:
+        """Where the controls begin and end: beside the covers, if there are any."""
+        before, after = self._covers
+        return self.THUMB_SPACE * before, self.width() - self.THUMB_SPACE * after
 
-    def pointed_at(self) -> tuple[bool, bool]:
-        """Whether the mouse is on the previous and on the next arrow."""
-        return self._prev_btn.is_hovered, self._next_btn.is_hovered
+    def _place(self) -> None:
+        left, right = self._edges()
+        self._prev_btn.move(left + 16, 8)
+        self._next_btn.move(right - 64, 8)
+        self._page_label.setGeometry(left + 75, 0, 60, self.HEIGHT)
+        self._total_label.setGeometry(right - 135, 0, 60, self.HEIGHT)
+        self.seek_bar.setGeometry(left + 137, 12, max(40, right - left - 274), self.seek_bar.height())
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        color = QColor(self._accent)
+        color.setAlphaF(0.8)
+        painter.fillRect(self.rect(), color)
+        left, right = self._edges()
+        for x in (left + 72, right - 73):
+            painter.fillRect(QRectF(x, 16, 1, 32), QColor(255, 255, 255, 77))
 
     def set_total(self, total: int) -> None:
         self._total = total
@@ -910,21 +869,17 @@ class ReaderFooter(QWidget):
     def set_current(self, page_1based: int) -> None:
         self._page_label.setText(str(page_1based) if self._total > 0 else "")
 
-    def set_nav_enabled(self, prev: bool, next: bool) -> None:
-        """Enable the prev/next arrows for whichever neighbors exist."""
+    def set_neighbors(self, prev: bool, next: bool, prev_cover: bool, next_cover: bool) -> None:
+        """Say which comics exist before and after, and which of them have a cover."""
         self._prev_btn.setEnabled(prev)
         self._next_btn.setEnabled(next)
+        self._covers = (prev_cover, next_cover)
+        self._place()
 
     def apply_theme(self, c: dict) -> None:
-        self.setStyleSheet(f"#ReaderFooter {{ background: {c['reader_bar_bg']}; border: none; }}")
-        text, faint = QColor(c["text"]), QColor(c["text"])
-        faint.setAlpha(70)
-        for label in (self._page_label, self._total_label):
-            label.setFont(themes.ui_font(13))
-            label.setStyleSheet(f"background: transparent; color: {c['text']};")
-        for btn in (self._prev_btn, self._next_btn):
-            btn.set_colors(text, faint)
-        self.seek_bar.set_colors(QColor(c["accent"]), text)
+        self._accent = QColor(c["accent"])
+        self.seek_bar.set_colors(QColor(c["accent"]))
+        self.update()
 
 
 # ---------------------------------------------------------------------------

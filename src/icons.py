@@ -26,7 +26,7 @@ def _hamburger(p):
     px, thick = m.m22() or 1.0, max(1, round(p.pen().widthF() * m.m22() * 0.9))
     middle, step = round(m.dy() + 10 * px - thick / 2), round(5.5 * px)
     for y in (middle - step, middle, middle + step):
-        p.fillRect(QRectF(0.5, (y - m.dy()) / px, 19, thick / px), p.pen().color())
+        p.fillRect(QRectF(-1.1, (y - m.dy()) / px, 22.2, thick / px), p.pen().color())
 
 
 def _home(p):
@@ -41,7 +41,7 @@ def _book(p):
 
 
 def _bookmark(p):
-    _poly(p, (5, 2.5), (15, 2.5), (15, 17.5), (10, 13.2), (5, 17.5), close=True)
+    _poly(p, (4, 2.2), (16, 2.2), (16, 17.8), (10, 13.2), (4, 17.8), close=True)
 
 
 def _tag(p):
@@ -50,8 +50,8 @@ def _tag(p):
 
 
 def _search(p):
-    p.drawEllipse(QPointF(12, 8), 5.6, 5.6)
-    _line(p, 8, 12, 2.2, 17.8)
+    p.drawEllipse(QPointF(12.1, 7.6), 6.3, 6.3)
+    _line(p, 7.6, 12.1, 1.3, 18.5)
 
 
 def _fullscreen(p):
@@ -121,11 +121,54 @@ def _pages(p):
         _poly(p, (x, 3), (x + 4.5, 3), (x + 7.5, 6), (x + 7.5, 17), (x, 17), close=True)
 
 
+def _fit_width(p):
+    _line(p, 1.6, 10, 18.9, 10)
+    _poly(p, (5.8, 6.7), (1.6, 10), (5.8, 13.3))
+    _poly(p, (14.7, 6.7), (18.9, 10), (14.7, 13.3))
+
+
+def _fit_height(p):
+    _line(p, 10, 1.6, 10, 18.9)
+    _poly(p, (6.7, 5.8), (10, 1.6), (13.3, 5.8))
+    _poly(p, (6.7, 14.7), (10, 18.9), (13.3, 14.7))
+
+
+def _page(p):
+    _poly(p, (4.6, 1.8), (11.5, 1.8), (15.5, 5.5), (15.5, 17.7), (4.6, 17.7), close=True)
+
+
 def _manga(p):
-    # Pages turning right to left.
-    _poly(p, (18, 3), (18, 17), (11, 17), (11, 3), close=True)
-    _line(p, 8.5, 10, 1.5, 10)
-    _poly(p, (4.6, 6.9), (1.5, 10), (4.6, 13.1))
+    _line(p, 6.4, 1.6, 6.4, 4.4)
+    _line(p, 2.4, 4.6, 10.4, 4.6)
+    sweep = QPainterPath(QPointF(9, 6.3))
+    sweep.quadTo(QPointF(8, 13.5), QPointF(2.9, 17.4))
+    p.drawPath(sweep)
+    _line(p, 3.7, 8, 9.3, 15.4)
+    _line(p, 10.8, 6.4, 18.4, 6.4)
+    hook = QPainterPath(QPointF(16.4, 1.8))
+    hook.lineTo(16.4, 15.4)
+    hook.quadTo(QPointF(16.4, 17.4), QPointF(14.6, 17.4))
+    hook.lineTo(12.9, 17.4)
+    p.drawPath(hook)
+    _line(p, 11, 9.1, 13.2, 13.3)
+
+
+def _window(p):
+    """Two arrows meeting: leave full screen."""
+    _line(p, 17.9, 2.1, 11.4, 8.6)
+    _poly(p, (11.2, 4), (11.2, 8.8), (16, 8.8))
+    _line(p, 2.1, 17.9, 8.6, 11.4)
+    _poly(p, (4, 11.2), (8.8, 11.2), (8.8, 16))
+
+
+def _next(p):
+    _poly(p, (2.7, 4), (12.1, 10.4), (2.7, 16.8), close=True)
+    _line(p, 16.7, 3.8, 16.7, 17)
+
+
+def _previous(p):
+    _poly(p, (17.3, 4), (7.9, 10.4), (17.3, 16.8), close=True)
+    _line(p, 3.3, 3.8, 3.3, 17)
 
 
 def _sort(p):
@@ -163,13 +206,16 @@ _DRAW = {
     "bookmark": _bookmark, "tag": _tag, "search": _search, "fullscreen": _fullscreen,
     "settings": _settings, "back": _back, "select": _select, "filter": _filter,
     "more": _more, "favorite": _favorite, "done": _done, "fit": _fit,
+    "fit_width": _fit_width, "fit_height": _fit_height, "page": _page, "window": _window,
+    "next": _next, "previous": _previous,
     "pages": _pages, "manga": _manga, "sort": _sort, "translate": _translate, "ask": _ask, "organize": _organize,
 }
 
 
 def draw(painter: QPainter, kind: str, cx: float, cy: float, color, size: float = 18.0) -> bool:
     """Draw an icon centred on (cx, cy). Returns False for an unknown name."""
-    fn = _DRAW.get(kind)
+    filled = kind.endswith("_on")
+    fn = _DRAW.get(kind.removesuffix("_on"))
     if fn is None:
         return False
     painter.save()
@@ -180,7 +226,7 @@ def draw(painter: QPainter, kind: str, cx: float, cy: float, color, size: float 
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     painter.setPen(pen)
-    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setBrush(QColor(color) if filled else Qt.BrushStyle.NoBrush)
     fn(painter)
     painter.restore()
     return True

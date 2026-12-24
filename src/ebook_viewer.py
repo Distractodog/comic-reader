@@ -448,6 +448,7 @@ class EbookViewer(QWidget):
         bar_outer.addWidget(button_row)
         layout.addWidget(bar)
         self._nav_bar = bar
+        bar.setContentsMargins(48, 0, 0, 0)    # the icon rail lies over the left
 
     # ----- seek bar (whole book) -----
 
