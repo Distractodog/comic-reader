@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 
 import py7zr
 import rarfile
-import fitz  # PyMuPDF
+import pymupdf as fitz
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage
 

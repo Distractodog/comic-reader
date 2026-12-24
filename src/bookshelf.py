@@ -374,9 +374,15 @@ class _Tile(QWidget):
     def _draw_cover(self, painter: QPainter) -> None:
         r = self._cover_rect()
         if self.stacked:
+            # Whole screen pixels, so the lines are equally thick at any scaling.
+            m = painter.deviceTransform()
+            px = m.m22() or 1.0
+            thick, step = max(1, round(1.2 * px)), max(2, round(2.3 * px))
+            top = round(m.dy() + r.top() * px) - step * len(_STACK_EDGES)
             for i, (color, inset) in enumerate(_STACK_EDGES):
                 painter.fillRect(
-                    QRectF(inset, 0.5 + i * 2.3, TILE_W - 2 * inset, 1.4), QColor(color)
+                    QRectF(inset, (top + i * step - m.dy()) / px, TILE_W - 2 * inset, thick / px),
+                    QColor(color),
                 )
         painter.fillRect(r, _COVER_BG)
         if self._pixmap:
@@ -3423,7 +3429,7 @@ class BookshelfView(QWidget):
         if not is_multi:
             comic = self._library.get_comic_by_id(comic_id)
             bg_noun = self._background_noun(self._current_scope_parts())
-            cover_menu = menu.addMenu("Cover & Background")
+            cover_menu = menu.addMenu("Cover && Background")
             cover_menu.addAction("Set cover from page…").triggered.connect(
                 lambda: self._set_comic_cover_from_page(comic_id)
             )

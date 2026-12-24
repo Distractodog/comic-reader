@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont, QPalette
-from PyQt6.QtWidgets import QMenu
+from PyQt6.QtWidgets import QMenu, QMessageBox, QProxyStyle, QStyle
 
 LIGHT: dict = {
     "app_bg":           "#faf4f4",  # content area — near white with warmth
@@ -72,6 +72,10 @@ DARK: dict = {
 
 # The app's own font, best match first: Windows, then Mac, then Linux.
 UI_FONTS = ["Segoe UI", "Helvetica Neue", "Noto Sans", "Arial"]
+if sys.platform == "win32":
+    # Smooth fonts for the letters Segoe UI lacks. Left to itself, Windows picks
+    # an old bitmap font for Japanese.
+    UI_FONTS = ["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI", "Malgun Gothic", "Arial"]
 
 
 def ui_font(px: int = 14, weight=QFont.Weight.Normal) -> QFont:
@@ -79,7 +83,33 @@ def ui_font(px: int = 14, weight=QFont.Weight.Normal) -> QFont:
     font.setFamilies(UI_FONTS)
     font.setPixelSize(px)
     font.setWeight(weight)
+    if sys.platform == "win32":
+        # Plain grey smoothing: no red and blue edges on white-on-black text.
+        font.setStyleStrategy(QFont.StyleStrategy.NoSubpixelAntialias)
     return font
+
+
+class AppStyle(QProxyStyle):
+    """Fusion without the underlined letters (they show with Alt on Windows)."""
+
+    def __init__(self):
+        super().__init__("Fusion")
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.StyleHint.SH_UnderlineShortcut and sys.platform == "win32":
+            return 0
+        return super().styleHint(hint, option, widget, returnData)
+
+
+def dress_window(window) -> None:
+    """Just before a window or dialog appears: a title bar in the app's colour,
+    and no bright system picture beside a message."""
+    if sys.platform != "win32":
+        return
+    from windows_titlebar import apply_titlebar
+    apply_titlebar(window, _active["header_bg"])
+    if isinstance(window, QMessageBox):
+        window.setIcon(QMessageBox.Icon.NoIcon)
 
 
 def _picture(name: str) -> str:

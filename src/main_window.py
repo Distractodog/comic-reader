@@ -835,23 +835,29 @@ class _Sidebar(QWidget):
 
     # ----- slots -----
 
-    def _on_home(self):
+    def _leave(self) -> None:
+        """Something was chosen: close the panel, which lies over the page."""
         self._close_search_input()
+        if self._expanded:
+            self.set_expanded(False)
+
+    def _on_home(self):
+        self._leave()
         self.set_active("library")
         self.home_clicked.emit()
 
     def _on_reading(self):
-        self._close_search_input()
+        self._leave()
         self.set_active("currently_reading")
         self.currently_reading_clicked.emit()
 
     def _on_bookmarks(self):
-        self._close_search_input()
+        self._leave()
         self.set_active("bookmarks")
         self.bookmarks_clicked.emit()
 
     def _on_tags(self):
-        self._close_search_input()
+        self._leave()
         self.set_active("tags")
         self.tags_clicked.emit()
 
@@ -873,13 +879,14 @@ class _Sidebar(QWidget):
         self._apply_styles()
 
     def _on_settings(self):
-        self._close_search_input()
+        self._leave()
         self.settings_clicked.emit()
 
     def _close_search_input(self):
         if not self._search_active:
             return
         self._search_active = False
+        self._expanded = False
         self._search_input.blockSignals(True)
         self._search_input.clear()
         self._search_input.blockSignals(False)
@@ -1441,6 +1448,8 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, event) -> bool:
         if event.type() == QEvent.Type.MouseButtonPress:
             self._collapse_sidebar_if_click_outside(event)
+        elif event.type() == QEvent.Type.Show and isinstance(obj, QDialog):
+            themes.dress_window(obj)
         if obj is getattr(self, "_sidebar_host", None) and event.type() == QEvent.Type.Resize:
             self._position_sidebar_overlay()
             self._position_footer_thumbs()
@@ -2185,6 +2194,8 @@ class MainWindow(QMainWindow):
         self._bookshelf.apply_theme(c)
         self._ebook_viewer.apply_theme(c)
         self._settings_view.apply_theme(c)
+        if self.isVisible():
+            themes.dress_window(self)
 
     # ----- File loading -----
 

@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QApplication
 from app_info import APP_DISPLAY_NAME, APP_INTERNAL_NAME, APP_ORGANIZATION
 from macos_app_name import apply_macos_app_name
 from main_window import MainWindow
-from themes import DARK, app_stylesheet, ui_font
+from themes import DARK, AppStyle, app_stylesheet, dress_window, ui_font
 
 
 def resource_path(relative: str) -> Path:
@@ -40,7 +40,7 @@ def _activate_macos_app() -> None:
 
 def prepare(app: QApplication) -> None:
     """Fonts and base style, before any window exists."""
-    app.setStyle("Fusion")
+    app.setStyle(AppStyle())
     # Bundled serif, used for the text of ebooks.
     for ttf in resource_path("fonts").glob("*.ttf"):
         QFontDatabase.addApplicationFont(str(ttf))
@@ -77,15 +77,11 @@ def main():
     window = MainWindow()
     if icon is not None:
         window.setWindowIcon(icon)
+    dress_window(window)  # before show(), so no light title bar flashes up
     window.show()
     window.raise_()
     window.activateWindow()
     _activate_macos_app()
-
-    # Force a black title bar on Windows (no-op elsewhere); needs the native
-    # window handle, so this runs after show().
-    from windows_titlebar import apply_dark_titlebar
-    apply_dark_titlebar(window)
 
     # If a file path was passed on the command line, open it
     if len(sys.argv) > 1:

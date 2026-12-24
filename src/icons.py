@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
 
 
@@ -21,8 +21,12 @@ def _poly(p, *pts, close=False):
 
 
 def _hamburger(p):
-    for y in (4.5, 10, 15.5):
-        _line(p, 0.5, y, 19.5, y)
+    # Filled on whole screen pixels: thin level lines turn grey otherwise.
+    m = p.deviceTransform()
+    px, thick = m.m22() or 1.0, max(1, round(p.pen().widthF() * m.m22() * 0.9))
+    middle, step = round(m.dy() + 10 * px - thick / 2), round(5.5 * px)
+    for y in (middle - step, middle, middle + step):
+        p.fillRect(QRectF(0.5, (y - m.dy()) / px, 19, thick / px), p.pen().color())
 
 
 def _home(p):

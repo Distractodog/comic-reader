@@ -13,11 +13,15 @@ import sys
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20      # 19 on Windows 10 builds < 19041
 _DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
 _DWMWA_CAPTION_COLOR = 35                # Windows 11 build 22000+; COLORREF 0x00BBGGRR
-_BLACK = 0x00000000
 
 
 def apply_dark_titlebar(widget) -> None:
     """Make the window's title bar as black as the OS allows. Safe to call always."""
+    apply_titlebar(widget, "#000000")
+
+
+def apply_titlebar(widget, color: str) -> None:
+    """Give the title bar this colour, with light or dark text to match."""
     if not sys.platform.startswith("win"):
         return
     try:
@@ -29,7 +33,8 @@ def apply_dark_titlebar(widget) -> None:
 
         # Enable immersive dark mode (dark window chrome). Try the modern
         # attribute id first, fall back to the older Win10 id.
-        enabled = ctypes.c_int(1)
+        red, green, blue = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+        enabled = ctypes.c_int(int(red + green + blue < 384))
         for attr in (_DWMWA_USE_IMMERSIVE_DARK_MODE,
                      _DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
             if dwm.DwmSetWindowAttribute(
@@ -38,11 +43,11 @@ def apply_dark_titlebar(widget) -> None:
             ) == 0:
                 break
 
-        # Paint the caption pure black where supported (Windows 11 22000+).
-        color = ctypes.c_uint(_BLACK)
+        # Paint the caption where supported (Windows 11 22000+).
+        caption = ctypes.c_uint(blue << 16 | green << 8 | red)
         dwm.DwmSetWindowAttribute(
             hwnd, ctypes.c_uint(_DWMWA_CAPTION_COLOR),
-            ctypes.byref(color), ctypes.sizeof(color),
+            ctypes.byref(caption), ctypes.sizeof(caption),
         )
     except Exception:
         # Older Windows / missing dwmapi: leave the default chrome.
