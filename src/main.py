@@ -3,6 +3,7 @@
 import sys
 from pathlib import Path
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QFontDatabase, QIcon
 from PyQt6.QtWidgets import QApplication
 
@@ -78,6 +79,9 @@ def main():
     if icon is not None:
         window.setWindowIcon(icon)
     dress_window(window)  # before show(), so no light title bar flashes up
+    if sys.platform == "win32":     # unseen until painted, or it would flash up white
+        window.setWindowOpacity(0)
+        QTimer.singleShot(0, lambda: (window.repaint(), QTimer.singleShot(60, lambda: window.setWindowOpacity(1))))
     window.show()
     window.raise_()
     window.activateWindow()

@@ -1533,7 +1533,9 @@ class BookshelfView(QWidget):
         self._migrate_all_background_entries()
         # Defer first paint — grab() during __init__ (before the event loop runs) can
         # stall the Dock bounce on macOS when launched as Dokusha.app.
-        QTimer.singleShot(0, self._show_folders)
+        self.first_show = QTimer(self, singleShot=True, interval=0)
+        self.first_show.timeout.connect(self._show_folders)
+        self.first_show.start()
         self.shelf_changed.connect(self._on_shelf_membership_changed)
 
     def _on_shelf_membership_changed(self) -> None:

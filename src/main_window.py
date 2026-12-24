@@ -1201,7 +1201,6 @@ class MainWindow(QMainWindow):
         self._reader_bar_target_visible = False
         self._chrome_hidden = False
         self._window_fullscreen = False
-        self._was_maximized = False
 
         content = QWidget()
         self._content = content
@@ -2769,7 +2768,10 @@ class MainWindow(QMainWindow):
             if direction > 0 and not self._advance_to_next_comic():
                 self._open_neighbor_comic(forward=True)
             return
-        self.next_page() if direction > 0 else self.prev_page()
+        if self._ebook_mode:
+            self.next_page() if direction > 0 else self.prev_page()
+        else:
+            self.viewer.turn(direction, at_end=direction < 0)
 
     def next_page(self):
         if self._ebook_mode:
@@ -2867,7 +2869,9 @@ class MainWindow(QMainWindow):
         Replaces the old page-number-on-the-handle tooltip.
         """
         page = value
-        if not self._webtoon_mode and self._reader:
+        if self._webtoon_mode:
+            self._webtoon_viewer.slide_to_page(page)
+        elif self._reader:
             start = self._spread_start(page) if self._spread_mode else page
             if start != self._current_page:
                 self.seek_to_page(page)
@@ -2989,6 +2993,8 @@ class MainWindow(QMainWindow):
             self._library.set_reading_mode(comic.id, settings.reading_mode)
             self._library.set_fit_mode(comic.id, settings.fit_mode)
             self._library.set_zoom(comic.id, settings.zoom)
+            if settings.reading_mode != "webtoon":
+                self._library.set_spread(comic.id, settings.spread)
 
     def _record_reading_session(self) -> None:
         """Flush elapsed time + net forward pages for the current comic into stats.
@@ -3320,9 +3326,8 @@ class MainWindow(QMainWindow):
         """On Windows reading fills the screen, unless a window was chosen (F11)."""
         if (self._reading_fills_screen and not self.isFullScreen()
                 and not self._settings.value("read_in_window", False, type=bool)):
-            self._was_maximized = self.isMaximized()
             self._filled_for_reading = True
-            self.showFullScreen()
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowFullScreen)
             self._window_fullscreen = True
 
     def _leave_reading(self) -> None:
@@ -3333,8 +3338,9 @@ class MainWindow(QMainWindow):
     def _exit_window_fullscreen(self) -> None:
         if not self.isFullScreen():
             return
-        # Back to how it was: a maximized window stays maximized.
-        self.showMaximized() if self._was_maximized else self.showNormal()
+        # Back to how it was. Windows still knows if it was maximized, so the
+        # window does not pass through its small size.
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowFullScreen)
         self._window_fullscreen = False
         if self._is_reading_view():
             self._chrome_hidden = False
@@ -3351,8 +3357,7 @@ class MainWindow(QMainWindow):
         if self._is_reading_view():
             self._chrome_hidden = True
             self._apply_reading_chrome()
-        self._was_maximized = self.isMaximized()
-        self.showFullScreen()
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowFullScreen)
         self._window_fullscreen = True
 
     def _show_reading_chrome(self) -> None:
@@ -3515,6 +3520,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._library_watch.stop()
+        self._bookshelf.first_show.stop()
         self._mend_timer.stop()
         self._cover_mender.requestInterruption()
         self._cover_mender.wait()

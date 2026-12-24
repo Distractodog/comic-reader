@@ -446,7 +446,7 @@ class ComicViewer(QGraphicsView):
             if zone == 0:
                 self.center_clicked.emit()
             elif self._click_nav and not self.step(zone):
-                self._turn(zone, at_end=zone < 0)
+                self.turn(zone, at_end=zone < 0)
             return
         super().mouseReleaseEvent(event)
 
@@ -477,7 +477,7 @@ class ComicViewer(QGraphicsView):
             self._show_pointer(pos.x())
         super().mouseMoveEvent(event)
 
-    def _turn(self, step: int, at_end: bool = False) -> None:
+    def turn(self, step: int, at_end: bool = False) -> None:
         self._land_at_end = at_end
         (self.page_forward if step > 0 else self.page_back).emit()
 
@@ -504,7 +504,7 @@ class ComicViewer(QGraphicsView):
         if turn:
             if sideways and self._rtl:
                 turn = -turn
-            self._turn(turn, at_end=turn < 0 and not sideways)
+            self.turn(turn, at_end=turn < 0 and not sideways)
 
     def wheelEvent(self, event):
         if not self._has_image:

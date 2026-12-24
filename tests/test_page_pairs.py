@@ -90,6 +90,29 @@ class PagePairs(unittest.TestCase):
         base.spin(1)
         self.assertFalse(self.w._webtoon_mode)
 
+    def test_two_pages_are_kept_for_a_comic(self):
+        prefs.set_value(prefs.DEFAULT_SPREAD, False)
+        comic = next(c for c in self.w._library.get_all_comics() if not c.series)
+        self.w.load_file(comic.file_path, start_at_top=True)
+        base.spin(0.6)
+        self.assertFalse(self.w._spread_mode)
+        self.w._toggle_spread()
+        self.w.load_file(comic.file_path, start_at_top=True)
+        base.spin(0.6)
+        self.assertTrue(self.w._spread_mode)
+
+    def test_the_left_key_goes_to_the_end_of_the_page_before(self):
+        prefs.set_value(prefs.DEFAULT_FIT, "width")
+        prefs.set_value(prefs.DEFAULT_SPREAD, False)
+        self.open("back", [(400, 900)] * 4)
+        self.w.seek_to_page(2)
+        base.spin(0.4)
+        self.w._step(-1)
+        base.spin(0.4)
+        bar = self.w.viewer.verticalScrollBar()
+        self.assertEqual((self.w._current_page, bar.value()), (1, bar.maximum()))
+        self.assertGreater(bar.maximum(), 0)
+
     def test_reading_fills_the_screen_and_the_library_does_not(self):
         self.w._reading_fills_screen = True
         self.open("full", [(400, 600)] * 3)
@@ -111,6 +134,7 @@ class PagePairs(unittest.TestCase):
         self.assertIn("held", self.w._reader.file_path)
 
     def test_every_comic_starts_at_full_width_once(self):
+        self.w._settings.remove("starts_like_cover")
         self.w._start_like_cover()
         self.assertEqual({c.fit_mode for c in self.w._library.get_all_comics()}, {"width"})
         self.assertFalse(prefs.get_bool(prefs.DEFAULT_SPREAD))

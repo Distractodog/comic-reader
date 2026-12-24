@@ -110,7 +110,7 @@ class WebtoonViewer(QScrollArea):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setStyleSheet("background-color: #000000; border: none;")
         self.setWidgetResizable(True)
 
@@ -253,6 +253,11 @@ class WebtoonViewer(QScrollArea):
 
     def scroll_to_page(self, page_index: int) -> None:
         self._scroll_to(page_index)
+
+    def slide_to_page(self, page_index: int) -> None:
+        """Follow the slider: go there, and load what is there once it rests."""
+        if 0 <= page_index < len(self._tops):
+            self.verticalScrollBar().setValue(self._tops[page_index])
 
     def current_page(self) -> int:
         return self._current_page

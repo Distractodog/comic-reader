@@ -120,6 +120,7 @@ class Comic:
     # sat. Lets continuous-scroll comics resume at the exact pixel offset, not
     # just the page top. Always 0 for paged (single/spread) readers.
     current_page_fraction: float = 0.0
+    spread: bool | None = None    # None: as set in Settings
 
 
 def _default_db_path() -> Path:
@@ -165,6 +166,7 @@ def _row_to_comic(row: sqlite3.Row) -> Comic:
         cover_override=bool(row["cover_override"]),
         favorite=bool(row["favorite"]),
         current_page_fraction=float(row["current_page_fraction"]),
+        spread=None if row["spread"] is None else bool(row["spread"]),
     )
 
 
@@ -710,6 +712,12 @@ class Library:
             self._conn.execute("PRAGMA user_version = 22")
             self._conn.commit()
             version = 22
+        if version < 23:
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(comics)")}
+            if "spread" not in cols:        # one or two pages, once chosen for a comic
+                self._conn.execute("ALTER TABLE comics ADD COLUMN spread INTEGER")
+            self._conn.execute("PRAGMA user_version = 23")
+            self._conn.commit()
 
     def _migrate_v22_webtoon_fraction(self) -> None:
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(comics)")}
@@ -2319,6 +2327,10 @@ class Library:
                 "UPDATE comics SET zoom = ? WHERE id = ?", (float(zoom), comic_id)
             )
 
+    def set_spread(self, comic_id: int, spread: bool | None) -> None:
+        with self.transaction() as cur:
+            cur.execute("UPDATE comics SET spread = ? WHERE id = ?", (spread, comic_id))
+
     # ----- Per-series / per-folder reading settings -----
 
     @staticmethod
@@ -2434,14 +2446,13 @@ class Library:
         stored columns → global ``defaults`` (QSettings, passed in) → hardcoded
         constants. Always fully populated.
 
-        ``spread`` isn't stored per comic, so the global default is the main
-        lever for it on library comics; the comic's own fit/zoom/mode override
+        ``spread`` is stored for a comic only once chosen there; the comic's own fit/zoom/mode override
         the global defaults when set.
         """
         folder = _parent_dir(comic.file_path)
         resolved = ReadingSettings(
             reading_mode=comic.reading_mode,
-            spread=defaults.spread if defaults else None,
+            spread=comic.spread if comic.spread is not None else defaults.spread if defaults else None,
             fit_mode=comic.fit_mode,
             zoom=comic.zoom,
         )
