@@ -39,3 +39,9 @@ def writable_location(kind) -> str:
     if own:
         return str(Path(own) / kind.name)
     return QStandardPaths.writableLocation(kind)
+
+
+def windows_has_font(file_name: str) -> bool:
+    """Asked by file: a list of all fonts takes Qt most of a second to make,
+    and so does any name that is not there."""
+    return Path(os.environ.get("WINDIR", "C:/Windows"), "Fonts", file_name).exists()

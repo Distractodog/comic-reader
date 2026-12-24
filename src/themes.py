@@ -9,6 +9,7 @@ from PyQt6.QtGui import QColor, QFont, QPalette, QPixmap, QRegion
 from PyQt6.QtWidgets import QMenu, QMessageBox, QProxyStyle, QStyle
 
 import motion
+from app_info import windows_has_font
 
 LIGHT: dict = {
     "app_bg":           "#faf4f4",  # content area — near white with warmth
@@ -83,7 +84,9 @@ UI_FONTS = ["Segoe UI", "Helvetica Neue", "Noto Sans", "Arial"]
 if sys.platform == "win32":
     # Smooth fonts for the letters Segoe UI lacks. Left to itself, Windows picks
     # an old bitmap font for Japanese.
-    UI_FONTS = ["Segoe UI", "Yu Gothic UI", "Meiryo", "Microsoft YaHei UI", "Malgun Gothic", "Arial"]
+    UI_FONTS = ["Segoe UI", *(name for name, file in (
+        ("Yu Gothic UI", "YuGothR.ttc"), ("Meiryo", "meiryo.ttc"), ("Microsoft YaHei UI", "msyh.ttc"),
+        ("Malgun Gothic", "malgun.ttf")) if windows_has_font(file)), "Arial"]
 
 
 def ui_font(px: int = 14, weight=QFont.Weight.Normal) -> QFont:
@@ -212,7 +215,7 @@ class OpaqueMenu(QMenu):
         """Unfold from half its height, like the menus of Cover."""
         super().showEvent(event)
         self._unfold = unfold = QVariantAnimation(self)
-        unfold.setDuration(250)
+        unfold.setDuration(290)
         unfold.setEasingCurve(motion.unfold())
         unfold.setStartValue(0.5)
         unfold.setEndValue(1.0)

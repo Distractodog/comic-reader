@@ -6,7 +6,9 @@ import sys
 from functools import lru_cache
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+
+from app_info import windows_has_font
 
 
 def _line(p, x1, y1, x2, y2):
@@ -256,8 +258,7 @@ _GLYPHS = {
 
 @lru_cache(maxsize=None)
 def _glyph_font() -> str:
-    name = "Segoe MDL2 Assets"
-    return name if sys.platform == "win32" and name in QFontDatabase.families() else ""
+    return "Segoe MDL2 Assets" if sys.platform == "win32" and windows_has_font("segmdl2.ttf") else ""
 
 
 def _draw_glyph(painter: QPainter, kind: str, cx: float, cy: float, color, size: float) -> bool:

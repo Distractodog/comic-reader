@@ -83,7 +83,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "The download did not finish. Check the internet and run Setup again" }
 
     Push-Location (Join-Path $App "src")
-    & $Python -c "import main"
+    & $Python -c "import main, py7zr, pymupdf"
     $code = $LASTEXITCODE
     Pop-Location
     if ($code -ne 0) { throw "The program did not start. Take a picture of this window" }

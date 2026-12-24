@@ -12,11 +12,12 @@ import ctypes
 import sys
 
 from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPainter
+from PyQt6.QtGui import QColor, QFont, QGuiApplication, QPainter
 from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 import icons
 import themes
+from app_info import windows_has_font
 
 HEIGHT = 32
 _BUTTON_W = 46
@@ -149,8 +150,7 @@ class TitleBar(QWidget):
         dark = QColor(c["text"]).lightness() > 127
         signs = {"minimize": 0xE921, "close": 0xE8BB,
                  "maximize": 0xE923 if self.window().isMaximized() else 0xE922}
-        font = QFont("Segoe Fluent Icons" if "Segoe Fluent Icons" in QFontDatabase.families()
-                     else "Segoe MDL2 Assets")
+        font = QFont("Segoe Fluent Icons" if windows_has_font("SegoeIcons.ttf") else "Segoe MDL2 Assets")
         font.setPixelSize(10)
         painter.setFont(font)
         for name in _BUTTONS:
