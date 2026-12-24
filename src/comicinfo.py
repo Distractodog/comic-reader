@@ -8,6 +8,8 @@ import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from archive_handler import archive_suffix
+
 
 def _parse_xml(data: bytes) -> dict:
     try:
@@ -62,8 +64,8 @@ def parse_comicinfo(file_path: str) -> dict | None:
     if p.is_dir():
         return None
 
-    suffix = p.suffix.lower()
     try:
+        suffix = archive_suffix(file_path)
         if suffix in (".cbz", ".zip"):
             with zipfile.ZipFile(file_path, "r") as zf:
                 for name in zf.namelist():

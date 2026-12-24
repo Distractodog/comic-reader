@@ -79,6 +79,16 @@ def _resolve_rar_extractor() -> tuple[str, str]:
     )
 
 
+def _run_on_archive(cmd: list[str], archive: str) -> subprocess.CompletedProcess:
+    """Run an unpacker. Windows' tar cannot open an archive with, say, a Japanese
+    file name, so it gets the contents of such a file instead of the name."""
+    if sys.platform == "win32" and "-f" in cmd and not archive.isascii():
+        cmd = ["-" if part == archive else part for part in cmd]
+        with open(archive, "rb") as f:
+            return subprocess.run(cmd, stdin=f, capture_output=True, creationflags=_NO_WINDOW)
+    return subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
+
+
 def _extract_rar_member(
     tool: str, backend: str, archive: str, member: str
 ) -> bytes:
@@ -97,7 +107,7 @@ def _extract_rar_member(
     else:
         raise RuntimeError(f"Unsupported RAR backend: {backend}")
 
-    proc = subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
+    proc = _run_on_archive(cmd, archive)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", "replace").strip()
         if not err:
@@ -199,9 +209,8 @@ class CBRReader(_ArchiveReader):
             # Windows' tar cannot be asked for some page names (Japanese ones,
             # for example), but unpacks them fine.
             folder = tempfile.TemporaryDirectory(prefix="dokusha-")
-            subprocess.run(
-                [self._tool, "-x", "-f", self.file_path, "-C", folder.name],
-                capture_output=True, creationflags=_NO_WINDOW,
+            _run_on_archive(
+                [self._tool, "-x", "-f", self.file_path, "-C", folder.name], self.file_path
             )
             self._unpacked = folder
         page = Path(self._unpacked.name, member)
@@ -468,6 +477,18 @@ class ImageFolderReader(_ArchiveReader):
             return f.read()
 
 
+def archive_suffix(path: str) -> str:
+    """The file's real kind, as a suffix: many .cbr files are zips with another name."""
+    suffix = Path(path).suffix.lower()
+    if suffix in (".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z"):
+        with open(path, "rb") as f:
+            start = f.read(6)
+        for mark, real in ((b"PK", ".cbz"), (b"Rar!", ".cbr"), (b"7z\xbc\xaf", ".cb7")):
+            if start.startswith(mark):
+                return real
+    return suffix
+
+
 def open_comic(path: str) -> ComicReader:
     """Factory: pick the right reader for a given file/folder path."""
     p = Path(path)
@@ -475,7 +496,7 @@ def open_comic(path: str) -> ComicReader:
     if p.is_dir():
         return ImageFolderReader(str(p))
 
-    suffix = p.suffix.lower()
+    suffix = archive_suffix(path)
     readers = {
         ".cbz": CBZReader,
         ".zip": CBZReader,

@@ -89,7 +89,7 @@ def _seconds_per_page() -> float:
 
 def _pack(source: Path, target: Path) -> None:
     """Copy the comic, or put its pages in a zip when Manga Drop cannot open it."""
-    if source.suffix.lower() in READY_TO_COPY:
+    if source.suffix.lower() in READY_TO_COPY and zipfile.is_zipfile(source):
         shutil.copyfile(source, target)
         return
     with open_comic(str(source)) as reader, zipfile.ZipFile(target, "w") as z:
