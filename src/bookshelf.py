@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import closing
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -74,6 +75,8 @@ from library import (
 )
 import icons
 import prefs
+from archive_handler import open_comic
+from preloader import decode
 import themes
 from tags_view import ChipFlow, TagDialog, TagsPage
 from helper_client import Helper
@@ -120,12 +123,12 @@ def set_tile_scale(name: str) -> None:
 def fit_tiles(viewport_w: int, overlay: bool = False) -> tuple[int, bool]:
     """Size the tiles so a row fills the view. Returns (columns, size changed)."""
     global TILE_W, COVER_H, OVERLAY
-    base = _BASE_W * 2 if overlay else _BASE_W
+    base = 400 if overlay else _BASE_W
     avail = max(base, viewport_w - 2 * GRID_MARGIN)
     least = int(base * 0.92)
     cols = max(1, (avail + TILE_SPACING) // (least + TILE_SPACING))
     width = (avail - TILE_SPACING * (cols - 1)) // cols
-    width = min(width, int(base * 1.3))
+    width = min(width, base if overlay else int(base * 1.3))
     changed = (width, overlay) != (TILE_W, OVERLAY)
     TILE_W, OVERLAY = width, overlay
     COVER_H = int(width * _RATIO)
@@ -327,6 +330,41 @@ class _CoverLoader(QThread):
             if img.isNull():
                 continue
             self.cover_ready.emit(self._gen, index, _crop_to(img, *self._size))
+
+
+class _BackdropLoader(QThread):
+    """Makes the page behind the library: a cover, filling the view, fading to black."""
+
+    ready = pyqtSignal(object, QImage)  # key, picture
+
+    def __init__(self, key: tuple, path: str, w: int, h: int, ground: QColor, parent=None):
+        super().__init__(parent)
+        self._job = (key, path, w, h, ground)
+
+    def run(self):
+        key, path, w, h, ground = self._job
+        try:
+            with closing(open_comic(on_disk(path))) as reader:
+                page = decode(reader.get_page_bytes(0))
+        except Exception:
+            page = QImage()     # the file is gone or damaged: no picture
+        if page.isNull():
+            self.ready.emit(key, QImage())
+            return
+        big = page.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                          Qt.TransformationMode.SmoothTransformation)
+        out = QImage(w, h, QImage.Format.Format_RGB32)
+        out.fill(ground)
+        painter = QPainter(out)
+        painter.drawImage((w - big.width()) // 2, (h - big.height()) // 2, big)
+        glow = QLinearGradient(0, 0, 0, h)
+        top = QColor(ground)
+        top.setAlphaF(0.72 if ground.lightness() < 128 else 0.86)
+        glow.setColorAt(0, top)
+        glow.setColorAt(0.98, ground)
+        painter.fillRect(0, 0, w, h, glow)
+        painter.end()
+        self.ready.emit(key, out)
 
 
 class _Tile(QWidget):
@@ -1182,12 +1220,7 @@ class _HeaderBar(QWidget):
 
         self._sort_idx = 0
         self._custom_sort_active = False
-        self._custom_sort_label = "Custom order"
         self._custom_sort_menu_builder = None  # callable(menu) populated by BookshelfView
-        self._sort_btn = _ChoiceButton("sort", self._SORT_OPTIONS[0][0], "Sort")
-        self._sort_btn.clicked.connect(self._show_sort_menu)
-        layout.addWidget(self._sort_btn)
-
         self._filter_idx = 0
         self._filter_btn = _ChoiceButton("filter", self._FILTER_OPTIONS[0][0], "Filter")
         self._filter_btn.clicked.connect(self._show_filter_menu)
@@ -1229,7 +1262,6 @@ class _HeaderBar(QWidget):
     def set_selection_mode(self, active: bool, label: str = "", actions_enabled: bool = False) -> None:
         """Toggle the header between normal chrome and batch-selection actions."""
         self._selection_bar.setVisible(active)
-        self._sort_btn.setVisible(not active)
         self._filter_btn.setVisible(not active)
         self._select_btn.setVisible(not active)
         self._options_btn.setVisible(not active)
@@ -1239,8 +1271,8 @@ class _HeaderBar(QWidget):
             self._fav_btn.setEnabled(actions_enabled)
 
     def set_list_tools_visible(self, on: bool) -> None:
-        """Sort, filter and select mean nothing on the list of tags."""
-        for btn in (self._sort_btn, self._filter_btn, self._select_btn):
+        """Filter and select mean nothing on the list of tags."""
+        for btn in (self._filter_btn, self._select_btn):
             btn.setVisible(on)
 
     def _show_favorite_menu(self):
@@ -1261,16 +1293,9 @@ class _HeaderBar(QWidget):
     def set_custom_sort_label(self, label: str, active: bool) -> None:
         """Note when a custom order is in use."""
         self._custom_sort_active = active
-        self._custom_sort_label = label
-        self._sync_sort_tip()
 
-    def _sync_sort_tip(self) -> None:
-        name = self._custom_sort_label if self._custom_sort_active else self._SORT_OPTIONS[self._sort_idx][0]
-        self._sort_btn.setText(name)
-        self._sort_btn.updateGeometry()
-
-    def _show_sort_menu(self):
-        menu = themes.make_menu(self)
+    def add_sort_menu(self, parent_menu) -> None:
+        menu = parent_menu.addMenu("Sort by")
         for idx, (label, _, _) in enumerate(self._SORT_OPTIONS):
             action = QAction(label, menu)
             action.setCheckable(True)
@@ -1281,20 +1306,16 @@ class _HeaderBar(QWidget):
             menu.addSeparator()
             custom_menu = menu.addMenu("Custom order")
             self._custom_sort_menu_builder(custom_menu)
-        pos = self._sort_btn.mapToGlobal(QPoint(0, self._sort_btn.height()))
-        menu.exec(pos)
 
     def _select_sort(self, idx: int):
         self._custom_sort_active = False
         self._sort_idx = idx
         label, sort_by, order = self._SORT_OPTIONS[idx]
-        self._sync_sort_tip()
         self.sort_changed.emit(sort_by, order)
 
     def set_sort_index(self, idx: int):
         self._custom_sort_active = False
         self._sort_idx = idx
-        self._sync_sort_tip()
 
     def _show_filter_menu(self):
         menu = themes.make_menu(self)
@@ -1505,6 +1526,7 @@ class BookshelfView(QWidget):
         # Fixed background image — content area only (never under the header row).
         self._last_backdrop: str | None = None
         self._bg_key: tuple | None = None
+        self._bg_loader: _BackdropLoader | None = None
         self._bg_spec: dict | None = None  # v2 source spec — rendered at display resolution
         self._bg_label = QLabel(self)
         self._bg_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -1634,6 +1656,9 @@ class BookshelfView(QWidget):
     def _on_options_menu(self, gx: int, gy: int):
         """The top-bar ⋮ menu: refresh actions + bookshelf management for the view."""
         menu = themes.make_menu(self)
+        if not self._header._filter_btn.isHidden():
+            self._header.add_sort_menu(menu)
+            menu.addSeparator()
         is_home = (
             not self._show_hidden_mode
             and not self._currently_reading_mode
@@ -4959,8 +4984,9 @@ class BookshelfView(QWidget):
             return
         auto = None
         if not self._bg_spec:
-            auto = next((t.cover_path for t in self._ordered_tiles if t.cover_path), None)
-            auto = auto or self._last_backdrop  # pages without covers keep the last one
+            comic = self._library.last_read_comic()
+            comic = comic or next((t._comic for t in self._ordered_tiles if isinstance(t, ComicTile)), None)
+            auto = comic.file_path if comic else self._last_backdrop
             self._last_backdrop = auto
             if auto is None:
                 self._bg_label.hide()
@@ -4969,7 +4995,10 @@ class BookshelfView(QWidget):
         key = (str(self._bg_spec or auto), w, h, dpr, _BG.name())
         if key != self._bg_key:
             pw, ph = max(1, int(w * dpr)), max(1, int(h * dpr))
-            pix = self._auto_backdrop(auto, pw, ph) if auto else self._build_background_pixmap(pw, ph)
+            if auto:
+                self._load_backdrop(key, auto, pw, ph)
+                return
+            pix = self._build_background_pixmap(pw, ph)
             if pix is None:
                 self._bg_label.hide()
                 return
@@ -4980,29 +5009,30 @@ class BookshelfView(QWidget):
         self._bg_label.lower()
         self._bg_label.show()
 
-    @staticmethod
-    def _auto_backdrop(path: str, w: int, h: int) -> QPixmap | None:
-        """The first cover, filling the view, fading to the background colour."""
-        img = QImage(path)
-        if img.isNull():
-            return None
-        big = img.scaled(
-            w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        pix = QPixmap(w, h)
-        pix.fill(_BG)
-        painter = QPainter(pix)
-        painter.drawImage((w - big.width()) // 2, 0, big)
-        dark = _BG.lightness() < 128
-        glow = QLinearGradient(0, 0, 0, h)
-        top = QColor(_BG)
-        top.setAlphaF(0.74 if dark else 0.86)
-        glow.setColorAt(0, top)
-        glow.setColorAt(0.95, _BG)
-        painter.fillRect(0, 0, w, h, glow)
-        painter.end()
-        return pix
+    def _load_backdrop(self, key: tuple, path: str, w: int, h: int) -> None:
+        """Start making the picture; the one shown stays until it is ready."""
+        if self._bg_loader is not None:
+            return              # _apply_background runs again when it is done
+        self._bg_loader = loader = _BackdropLoader(key, path, w, h, QColor(_BG), self)
+        loader.ready.connect(self._on_backdrop)
+        loader.finished.connect(self._on_backdrop_done)
+        loader.start()
+
+    def _on_backdrop(self, key: tuple, image: QImage) -> None:
+        self._bg_key = key
+        pix = QPixmap.fromImage(image)
+        pix.setDevicePixelRatio(key[3])
+        self._bg_label.setPixmap(pix)
+
+    def _on_backdrop_done(self) -> None:
+        self._bg_loader.deleteLater()
+        self._bg_loader = None
+        self._apply_background()
+
+    def stop_backdrop(self) -> None:
+        if self._bg_loader is not None:
+            self._bg_loader.finished.disconnect()
+            self._bg_loader.wait(3000)
 
     def showEvent(self, event):
         super().showEvent(event)

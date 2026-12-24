@@ -1907,6 +1907,14 @@ class Library:
         ).fetchall()
         return _sort_comics([_row_to_comic(r) for r in rows], sort_by, order)
 
+    def last_read_comic(self) -> Comic | None:
+        """The comic opened most recently: its cover is the library's background."""
+        row = self._conn.execute(
+            "SELECT * FROM comics WHERE hidden = 0 AND last_read IS NOT NULL"
+            " ORDER BY last_read DESC LIMIT 1"
+        ).fetchone()
+        return _row_to_comic(row) if row else None
+
     def get_currently_reading(
         self, *, sort_by: str = "last_read", order: str = "desc"
     ) -> list[Comic]:

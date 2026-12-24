@@ -3611,6 +3611,7 @@ class MainWindow(QMainWindow):
         self._mend_timer.stop()
         self._cover_mender.requestInterruption()
         self._cover_mender.wait()
+        self._bookshelf.stop_backdrop()
         self._bookshelf.translator.stop()
         self._bookshelf.helper.stop()
         self._stop_preloader()
