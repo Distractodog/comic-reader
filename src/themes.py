@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QPoint, Qt, QVariantAnimation
 from PyQt6.QtGui import QColor, QFont, QPainter, QPalette, QPen, QPixmap, QRegion
-from PyQt6.QtWidgets import QMenu, QMessageBox, QProxyStyle, QStyle, QWidget
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QProxyStyle, QStyle, QWidget
 
 import motion
 from app_info import windows_has_font
@@ -187,7 +187,6 @@ class OpaqueMenu(QMenu):
     def __init__(self, title: str = "", parent=None):
         super().__init__(title, parent)
         self.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)      # a click beside it only closes it
         self._by_keys = False
         self._dress()
         self.aboutToShow.connect(self._dress)
@@ -215,6 +214,19 @@ class OpaqueMenu(QMenu):
         super().keyPressEvent(event)
         self.update()
 
+    def mousePressEvent(self, event):
+        """A click beside the menus only closes them. QMenu itself would press what lies there."""
+        where, popup = event.globalPosition().toPoint(), QApplication.activePopupWidget()
+        menus = [m for m in QApplication.topLevelWidgets() if isinstance(m, QMenu) and m.isVisible()]
+        if any(m.geometry().contains(where) for m in menus):
+            super().mousePressEvent(event)
+            return
+        while isinstance(popup, QMenu):
+            popup.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+            popup.close()
+            following = QApplication.activePopupWidget()
+            popup = None if following is popup else following
+
     def mouseMoveEvent(self, event):
         self._by_keys = False
         super().mouseMoveEvent(event)
@@ -238,6 +250,7 @@ class OpaqueMenu(QMenu):
         return menu
 
     def showEvent(self, event):
+        self.setMask(QRegion(0, 0, self.width(), self.height() // 2))      # or it is seen whole for a moment
         super().showEvent(event)
         self._unfold = unfold = QVariantAnimation(self)
         unfold.setDuration(motion.LIST_MS)

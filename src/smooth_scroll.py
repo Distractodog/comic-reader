@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QAbstractScrollArea, QScrollArea
 
 import motion
 import touchpad
+import touchpad_fingers
 
 _NOTCH = 120  # angleDelta units per physical wheel notch
 
@@ -39,6 +40,9 @@ class SmoothWheelScroller(QObject):
         self._place = 0.0       # where the page is, with fractions of a pixel
 
         self.fingers = touchpad.Swipe()
+        self._real = touchpad_fingers.fingers()
+        self._real.touched.connect(self._touched)
+        self._real.lifted.connect(self._lifted)
         self.shift = None       # callable(px): moves the page past its end; a QScrollArea needs none
         self._shifted = self._pull = 0.0
         self._drifted_at = 0.0
@@ -86,21 +90,39 @@ class SmoothWheelScroller(QObject):
 
     def is_swipe(self, angle: QPoint) -> bool:
         """Fingers on a touchpad, not the wheel of a mouse."""
-        return not touchpad.is_notch(angle.x(), angle.y()) or time.monotonic() - self.fingers.last < touchpad.PAUSE
+        return (not touchpad.is_notch(angle.x(), angle.y()) or bool(self._real.now())
+                or time.perf_counter() - self.fingers.last < touchpad.PAUSE)
 
     def swipe(self, units: int) -> None:
         if self.is_gliding() or round(self._place) != self._bar.value():
             self.stop()
             self._place = float(self._bar.value())
-        now = time.monotonic()
-        way = self.fingers.turn(now, -units)
-        self._go(way, self.fingers.held)
+        now = time.perf_counter()
+        way = self.fingers.turn(now, -units, self._real.now())
+        if way or not self.fingers.drifts():
+            self._go(way, self.fingers.held)
+        self._swing(now)
+
+    def _swing(self, now: float) -> None:
         if self.fingers.drifts() and not self._drift.isActive():
             self._drifted_at = now
             self._drift.start()
 
+    def _touched(self) -> None:
+        self._drift.stop()
+        self.fingers.touch()
+
+    def _lifted(self) -> None:
+        now = time.perf_counter()
+        if self.fingers.held and round(self._place) == self._bar.value():
+            self.fingers.lift(now)
+            if self._pull:
+                self.fingers.stop()
+            self._let_go()
+            self._swing(now)
+
     def _drift_on(self) -> None:
-        now = time.monotonic()
+        now = time.perf_counter()
         way = self.fingers.drift(now - self._drifted_at)
         self._drifted_at = now
         if round(self._place) != self._bar.value():     # someone else moved the page
@@ -135,7 +157,7 @@ class SmoothWheelScroller(QObject):
         self._pull = pull
         most = page_height(self._area) * motion.PULL_SHARE
         self._shift(math.copysign(most * (1 - math.exp(-abs(pull) / motion.PULL_SOFT)), -pull) if pull else 0.0)
-        if pull:
+        if pull and self._real.now() is None:
             self._release.start()
 
     def _let_go(self) -> None:

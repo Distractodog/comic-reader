@@ -15,7 +15,8 @@ import themes
 from preloader import decode
 import motion
 from smooth_scroll import SmoothWheelScroller
-from touchpad import PAUSE, PX, Swipe
+from touchpad import PX, Swipe
+from touchpad_fingers import fingers as real_fingers
 
 BACK_ZONE, FORWARD_ZONE = 0.18, 0.26    # of the width; a click between them shows the bars
 
@@ -100,7 +101,7 @@ class WheelTurns:
         self._done = False
 
     def turn(self, angle: QPoint) -> int:
-        now = time.monotonic()
+        now = time.perf_counter()
         if now - self._last > self.PAUSE:
             self._sum, self._done = QPointF(), False
         self._last = now
@@ -119,7 +120,7 @@ class WheelTurns:
 
     def hold(self) -> None:
         """The movement scrolled the page: it may not also turn it."""
-        self._last, self._done = time.monotonic(), True
+        self._last, self._done = time.perf_counter(), True
 
     @classmethod
     def is_notch(cls, angle: QPoint) -> bool:
@@ -136,6 +137,8 @@ class PullAside(QWidget):
         self.hide()
         self._view = view
         self.fingers = Swipe()
+        real_fingers().touched.connect(self.fingers_down)
+        real_fingers().lifted.connect(self.fingers_up)
         self.active = False         # pulled, or on its way to rest
         self._settling = False
         self._x = 0.0
@@ -150,9 +153,10 @@ class PullAside(QWidget):
         self._anim.finished.connect(self.finish)
 
     def swipe(self, units: int) -> None:
-        now = time.monotonic()
-        fresh = now - self.fingers.last > PAUSE
-        way = self.fingers.turn(now, units)
+        now = time.perf_counter()
+        down = real_fingers().now()
+        fresh = self.fingers.starts(now, down)
+        way = self.fingers.turn(now, units, down)
         if fresh:
             self.finish()
             self._page = self._view.viewport().grab()
@@ -166,8 +170,18 @@ class PullAside(QWidget):
         if self.fingers.held:
             w = self.width()
             self._move_to(max(-w, min(w, self._x + way)))
-            self._rest.start()
+            if down is None:
+                self._rest.start()
         else:
+            self._settle()
+
+    def fingers_down(self) -> None:
+        self.fingers.touch()
+
+    def fingers_up(self) -> None:
+        held = self.fingers.held
+        self.fingers.lift(time.perf_counter())
+        if held and self.active and not self._settling:
             self._settle()
 
     def _toward(self) -> int:
@@ -359,7 +373,7 @@ class ComicViewer(QGraphicsView):
         self._aside.drop()
 
         # Pages turned in quick succession follow each other without the slide.
-        quick, self._shown_at = time.monotonic() - self._shown_at < 0.25, time.monotonic()
+        quick, self._shown_at = time.perf_counter() - self._shown_at < 0.25, time.perf_counter()
         should_animate = direction != 0 and self._has_image and self._animate and not quick
         old_slide = (
             self._slide_pixmap(self._pixmap_item.pixmap()) if should_animate else None
@@ -606,7 +620,7 @@ class ComicViewer(QGraphicsView):
 
     def turn_at_once(self, step: int) -> None:
         """The page is already seen: no slide."""
-        self._shown_at = time.monotonic()
+        self._shown_at = time.perf_counter()
         self.turn(step)
 
     def _wheel(self, event) -> None:
@@ -615,24 +629,24 @@ class ComicViewer(QGraphicsView):
         angle = event.angleDelta()
         fingers = self._glide.is_swipe(angle)
         if fingers:
-            now = time.monotonic()
-            if now - self._glide.fingers.last > PAUSE and now - self._aside.fingers.last > PAUSE:
+            now, down = time.perf_counter(), real_fingers().now()
+            if self._glide.fingers.starts(now, down) and self._aside.fingers.starts(now, down):
                 self._sideways = abs(angle.x()) > abs(angle.y())
             if self._sideways and self.horizontalScrollBar().maximum() == 0:
                 self._aside.swipe(angle.x())
-                self._glide.fingers.last = now      # the same swipe, for is_swipe
+                self._glide.fingers.follow(now)     # the same swipe, for is_swipe
                 return
         elif self._aside.active:
             self._aside.finish()
         bars = self.verticalScrollBar(), self.horizontalScrollBar()
         if fingers and self._sideways:
             bars[1].setValue(round(bars[1].value() - angle.x() * PX))
-            self._glide.fingers.last = now
+            self._glide.fingers.follow(now)
         elif bars[0].maximum() > 0 and abs(angle.y()) >= abs(angle.x()):
             self._glide.turned(angle)
             self._turns.hold()
         elif fingers:
-            self._glide.fingers.last = now          # up and down a whole page does nothing
+            self._glide.fingers.follow(now)     # up and down a whole page does nothing
         else:
             turn = self._turns.turn(angle)
             if turn:

@@ -55,6 +55,40 @@ class Tree(unittest.TestCase):
         self.assertEqual(covers, {"Manga": "cover of Short", "Manga Extra": "cover of e", "West": "cover of w"})
         self.assertEqual(self.lib.get_subfolders(str(HOME / "Manga"))[0].cover_path, "cover of a")
 
+    def test_back_to_the_same_place(self):
+        for i in range(120):
+            self.lib.add_comic(str(HOME / f"Z {i:03}" / "x.cbz"), page_count=1, file_size=1, source_folder=str(HOME))
+        self.shelf.refresh()
+        base.spin(0.8)
+        bar = self.shelf._scroll.verticalScrollBar()
+        bar.setValue(bar.maximum() // 2)
+        at = bar.value()
+        self.assertGreater(at, 200)
+        self.shelf._show_comics(str(HOME / "Manga"))
+        base.spin(0.8)
+        self.assertEqual(bar.value(), 0)
+        self.shelf._on_back_clicked()
+        base.spin(1.0)
+        self.assertEqual(bar.value(), at)
+
+    def test_names_as_in_cover(self):
+        for i in range(10):
+            self.lib.add_comic(str(HOME / "Many" / f"abc-{i}_-_[x]_y.cbz"), page_count=1, file_size=1, source_folder=str(HOME))
+        self.lib.add_comic(str(HOME / "Many" / "other.cbz"), page_count=1, file_size=1, source_folder=str(HOME))
+        self.shelf._show_comics(str(HOME / "Many"))
+        self.assertEqual(self.shown()[:2] + self.shown()[-1:], ["0 - [x] y", "1 - [x] y", "other"])
+        library_module.smart_names = False
+        self.addCleanup(setattr, library_module, "smart_names", True)
+        self.shelf._show_comics(str(HOME / "Many"))
+        self.assertEqual(self.shown()[0], "abc-0_-_[x]_y")
+
+    def test_empty_shelves_come_last(self):
+        self.lib.create_shelf("Aaa")
+        self.addCleanup(lambda: [self.lib.delete_shelf(s.id) for s in self.lib.get_shelves() if s.name == "Aaa"])
+        self.shelf.refresh()
+        base.spin(0.6)
+        self.assertTrue(hasattr(self.shelf._ordered_tiles[-1], "_shelf"))
+
     def test_several_library_folders_are_tiles_of_their_own(self):
         self.lib.add_comic(str(HOME.parent / "Other" / "Sub" / "o.cbz"), page_count=1, file_size=1,
                            source_folder=str(HOME.parent / "Other"))

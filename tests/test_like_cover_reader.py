@@ -15,11 +15,11 @@ class LikeCoverReader(like.Window):
         base.spin(1.0)
 
         def watch(act, seconds):
-            seen, began = [], time.monotonic()
+            seen, began = [], time.perf_counter()
             act()
-            while time.monotonic() - began < seconds:
+            while time.perf_counter() - began < seconds:
                 base.spin(0.005)
-                seen.append((round((time.monotonic() - change._began) * 1000), not change.isHidden() and change._now))
+                seen.append((round((time.perf_counter() - change._began) * 1000), not change.isHidden() and change._now))
             return lambda ms: next(s for at, s in seen if at >= ms)
 
         at = watch(lambda: w._open_comic_from_bookshelf(comic.file_path), 1.1)

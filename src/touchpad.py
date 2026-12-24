@@ -2,8 +2,10 @@
 
 Windows gives a touchpad to the app as turns of a mouse wheel: very many small ones,
 whose sum is far more than the fingers moved. While the fingers lie there the page goes
-with them. When they are lifted Windows sends a short, steep rest; Cover's page swings on
-longer than that, so a part of the rest is given out slowly.
+with them. When they are lifted Windows sends a short, steep rest. Cover's page swings on
+longer than that, in its own way: how far and how long only depends on how fast the fingers
+were. So the page swings as Cover's and the rest is not used. touchpad_fingers tells when they
+are laid there and lifted; without that the slower turns of the rest are the sign.
 
 All numbers are fitted to swipes that Cover and this got alike.
 """
@@ -17,11 +19,14 @@ PAUSE = 0.15            # s without a turn: the next one starts a new swipe
 HELD_GAP = 0.0125       # s; on average closer together than this while the fingers lie there
 
 PX = 0.227              # way for one unit while the fingers lie there
-PX_AFTER = 0.29         # after they were lifted
-FAST = 500              # px/s; a slower swipe has no swing
-DIRECT = 0.4           # share of the rest that is given at once
-WAIT = 80               # units that Windows collects before it knows it is a swipe
-WAIT_SHARE = 0.35
+WAIT_SHARE = 0.18       # of the first turn: Windows collects it before it knows it is a swipe
+
+LIFT_REST = 0.04        # s; the fingers rested this long before they were lifted
+SLOW = 300              # px/s; a slower swipe has no swing, if the lifting is only guessed
+SWING_AT = 4740         # px/s, for the next two; further and longer with the speed
+SWING_WAY = 850         # px
+SWING_S = 1.55          # s
+SWING_CATCH = 0.01      # s; the swing starts a little late and catches up softly
 
 
 def is_notch(x: int, y: int) -> bool:
@@ -29,51 +34,99 @@ def is_notch(x: int, y: int) -> bool:
     return x % NOTCH == 0 and y % NOTCH == 0
 
 
-def slowness(speed: float) -> float:
-    """How long the slow part takes to go, in seconds."""
-    return 0.05 + 0.45 * min(1.6, speed / 4500) ** 2
+def swung(part: float) -> float:
+    """The share of the way after this part of the time."""
+    return 1 - (1 - min(1.0, part) ** 0.55) ** 1.7
+
+
+def swing(speed: float) -> tuple[float, float]:
+    """How far (px) and how long (s) the page swings on."""
+    fast = abs(speed) / SWING_AT
+    way = SWING_WAY * fast ** (1.58 if fast < 1 else 0.95)      # faster only by swipes one after the other
+    return math.copysign(way, speed), SWING_S * (fast if fast < 1 else fast ** 0.1)
 
 
 class Swipe:
-    """One direction of a swipe. Times in seconds, way in px."""
+    """One direction of a swipe. Times in seconds, way in px.
+
+    The times must come from time.perf_counter(): time.monotonic() on Windows only moves
+    on every 15.6 ms, twice as long as from one turn to the next."""
 
     def __init__(self):
         self.last = -1.0        # time of the last turn
         self.held = False       # the fingers lie there
         self.speed = 0.0        # px/s, of the fingers
-        self._gaps: list[float] = []    # between the last turns; some come late and then in a bunch
-        self._slow, self._tau = 0.0, 0.1
+        self._fresh = True      # laid there, no turn yet
+        self._turns: list[tuple[float, float]] = []     # the last gaps and ways; some come late, then in a bunch
+        self._lifted = 0.0      # time of the last turn from the fingers
+        self._since = 0.0       # what the page has moved after that
+        self._way = self._long = self._passed = 0.0     # the swing: px, s, s
 
-    def turn(self, now: float, units: float) -> float:
-        """A turn came. What the page moves for it at once."""
-        gap = now - self.last
-        self.last = now
-        if gap > PAUSE:
-            self.held, self.speed, self._gaps, self._slow = True, 0.0, [], 0.0
-            return math.copysign(max(0.0, abs(units) - WAIT) * WAIT_SHARE * PX, units)
-        self._gaps = self._gaps[-3:] + [gap]
-        usual = sum(self._gaps) / len(self._gaps)
-        if self.held and usual > HELD_GAP:
-            self._tau = slowness(abs(self.speed))
-        self.held = usual <= HELD_GAP
+    def touch(self) -> None:
+        """Fingers are laid on the touchpad: the page stands still."""
+        self.stop()
+        self._fresh = True
+
+    def starts(self, now: float, down: bool | None = None) -> bool:
+        """Is a turn at this time the first of a swipe?"""
+        return self._fresh or (now - self.last > PAUSE and not down)
+
+    def follow(self, now: float) -> None:
+        """A turn of this swipe that something else has used."""
+        self.last, self._fresh = now, False
+
+    def turn(self, now: float, units: float, down: bool | None = None) -> float:
+        """A turn came. What the page moves for it at once.
+        *down*: whether the fingers lie there, None if that is not known."""
+        gap, first = now - self.last, self.starts(now, down)
+        self.follow(now)
+        way = units * PX
+        if first or (down is None and way * self.speed < 0):
+            self.stop()
+            self.held, self.speed, self._turns = down is not False, 0.0, []
+            self._lifted, self._since = now, 0.0
+            return way * WAIT_SHARE
+        if down is False:
+            self.held = False
+            return 0.0 if self.speed else way
+        self._turns = self._turns[-3:] + [(gap, way)]
+        times = [t for t, _ in self._turns]
+        was_held, self.held = self.held, down or sum(times) / len(times) <= HELD_GAP
         if self.held:
-            self.speed += (units * PX / 0.008 - self.speed) * (0.3 if self.speed else 1)
-            return units * PX
-        if abs(self.speed) < FAST:
-            return units * PX
-        self._slow += units * PX_AFTER * (1 - DIRECT)
-        return units * PX_AFTER * DIRECT
+            self.stop()
+            if down or max(times[-3:]) <= HELD_GAP:
+                self.speed = sum(w for _, w in self._turns) / max(sum(times), 0.007 * len(times))
+                self._lifted, self._since = now, 0.0
+            else:
+                self._since += way
+            return way
+        if was_held and abs(self.speed) > SLOW:
+            self._way, self._long = swing(self.speed)
+            self._passed = now - self._lifted
+        return 0.0 if self._way else way
+
+    def lift(self, now: float) -> None:
+        """The fingers are lifted: the page swings on, if they did not rest before."""
+        self.held = False
+        if now - self.last > LIFT_REST:
+            self.speed = 0.0
+        elif self.speed:
+            self._way, self._long = swing(self.speed)
+            self._passed, self._since = 0.0, -0.008 * self.speed    # the last turn is still on its way
 
     def drift(self, passed: float) -> float:
-        """The way of the slow part in this time."""
-        way = self._slow * (1 - math.exp(-passed / self._tau))
-        self._slow -= way
-        if abs(self._slow) < 0.5:
-            way, self._slow = way + self._slow, 0.0
+        """The way of the swing in this time."""
+        self._passed += passed
+        part = self._passed / self._long if self._long else 1.0
+        left = self._way * swung(part) - self._since
+        way = left * (1 - math.exp(-passed / SWING_CATCH)) if left * self._way > 0 else 0.0
+        self._since += way
+        if part >= 1 and (not way or abs(left - way) < 0.5):
+            self.stop()
         return way
 
     def drifts(self) -> bool:
-        return self._slow != 0.0
+        return self._way != 0.0
 
     def stop(self) -> None:
-        self._slow = 0.0
+        self._way = 0.0

@@ -65,7 +65,7 @@ class PageChange(QWidget):
     # ----- in between -----
 
     def _start(self, back: bool) -> None:
-        began, seen = time.monotonic(), self.parentWidget().grab()     # with this over it, if it is still busy
+        began, seen = time.perf_counter(), self.parentWidget().grab()     # with this over it, if it is still busy
         self.stop()
         self._began, self._old = began, seen
         self._back, self._ready, self._shown_at = back, False, None
@@ -78,7 +78,7 @@ class PageChange(QWidget):
         self._tick.start()
 
     def _step(self) -> None:
-        ms = (time.monotonic() - self._began) * 1000
+        ms = (time.perf_counter() - self._began) * 1000
         self.raise_()
         if self._back:
             now = ("old", 1.0) if ms < motion.CLOSE_LEAVE_MS else ("black", 1.0)

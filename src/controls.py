@@ -253,7 +253,6 @@ class ChoiceList(QWidget):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setMouseTracking(True)
         self.setFont(themes.ui_font(14))
@@ -325,6 +324,7 @@ class ChoiceList(QWidget):
 
     def mousePressEvent(self, event):
         if not self.rect().contains(event.position().toPoint()):
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)      # only closes it; set before, Qt forgets it
             self.close()
             return
         self._pressed_here = True

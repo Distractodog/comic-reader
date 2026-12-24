@@ -146,14 +146,12 @@ def comic_name(comic) -> str:
     """The name shown for a comic (or a bookmark's comic), and the one it is sorted by."""
     if stored_titles and comic.title:
         return comic.title
-    stem = Path(comic.file_path).stem
-    return names.clean(stem) if smart_names else stem
+    return names.clean(comic.file_path) if smart_names else Path(comic.file_path).stem
 
 
 def folder_name(path: str) -> str:
     """The name shown for a folder."""
-    name = Path(path).name or path
-    return names.clean(name) if smart_names else name
+    return Path(path).name or path
 
 
 def is_inside(path: str, folder: str) -> bool:
@@ -266,12 +264,7 @@ def _comic_series_sort_key(c: Comic) -> tuple:
     return (1, nat)
 
 
-def natural_key(text: str) -> tuple:
-    """Sorts "Chapter 2" before "Chapter 10"."""
-    return tuple(
-        (0, int(part), "") if part.isdecimal() else (1, 0, part)
-        for part in re.split(r"(\d+)", text.lower()) if part
-    )
+natural_key = names.order
 
 
 def _sort_comics(comics: list, sort_by: str, order: str) -> list:
@@ -561,6 +554,11 @@ class Library:
         self._conn.execute("PRAGMA temp_store = MEMORY")
         self._migrate()
         self._migrate_cover_store()
+        names.all_paths = self._all_paths
+        names.forget()
+
+    def _all_paths(self) -> list[str]:
+        return [row[0] for row in self._conn.execute("SELECT file_path FROM comics")]
 
     def _migrate_cover_store(self) -> None:
         """Move covers into persistent storage and repoint stored paths at it.
@@ -897,6 +895,8 @@ class Library:
         return _sort_comics([_row_to_comic(r) for r in rows], sort_by, order)
 
     def close(self) -> None:
+        if names.all_paths == self._all_paths:
+            names.all_paths = None
         self._conn.close()
 
     def __enter__(self):

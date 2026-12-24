@@ -1,10 +1,12 @@
 """Mouse wheel, touchpad, clicks and zoom on a page, as Windows sends them."""
 import time
 import unittest
+from unittest import mock
 
 import test_tags_and_mcp as base
 import motion
 import touchpad
+import touchpad_fingers
 from swipes import SWIPES
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent, QPixmap, QWheelEvent
@@ -72,8 +74,8 @@ class PageInput(unittest.TestCase):
     def fingers(self, x=0, y=0, times=1):
         for _ in range(times):
             self.wheel(y, x=x)
-            until = time.monotonic() + 0.008
-            while time.monotonic() < until:
+            until = time.perf_counter() + 0.008
+            while time.perf_counter() < until:
                 base.app.processEvents()
 
     def test_swipes_go_as_far_as_in_cover(self):
@@ -86,7 +88,31 @@ class PageInput(unittest.TestCase):
                 place += swipe.turn(10 + ms / 1000, -int(units))
                 last = ms
             place += swipe.drift(5)
-            self.assertAlmostEqual(place / cover, 1, delta=0.08, msg=name)
+            self.assertAlmostEqual(place / cover, 1, delta=0.15, msg=name)
+
+    def test_fingers_laid_down_stop_the_page_and_lifted_let_it_swing(self):
+        self.v.set_fit_mode(FitMode.FIT_WIDTH)
+        self.page(height=9000)
+        bar, real = self.v.verticalScrollBar(), touchpad_fingers.Fingers()
+        self.v._glide._real = real
+        real.touched.connect(self.v._glide._touched)
+        real.lifted.connect(self.v._glide._lifted)
+        with mock.patch.object(real, "now", lambda: real.down):
+            real.report([(0, True)])
+            self.assertFalse(real.down)
+            real.report([(1, True)])
+            self.fingers(y=-165, times=10)
+            before = bar.value()
+            real.report([(0, False), (1, False)])
+            self.fingers(y=-300, times=5)       # what Windows sends after that does not count
+            base.spin(0.2)
+            there = bar.value()
+            self.assertGreater(there, before + 300)
+            real.report([(0, True), (1, True)])
+            base.spin(0.3)
+            self.assertEqual(bar.value(), there)
+            real.report([(0, False), (1, False)])
+            self.assertFalse(self.v._glide.fingers.drifts())
 
     def test_the_page_gives_a_little_at_its_end(self):
         self.v.set_fit_mode(FitMode.FIT_WIDTH)

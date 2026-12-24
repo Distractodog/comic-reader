@@ -57,7 +57,6 @@ class ImageSettings(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.NoDropShadowWindowHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
         self.setFixedSize(self.WIDTH, self.HEIGHT)
         self.setStyleSheet("background: transparent;")
         self._label("Quality", 18, 17, 18)
@@ -116,6 +115,13 @@ class ImageSettings(QWidget):
         self._fade.setDuration(wait + fade)
         self._fade.start()
         self.show()
+
+    def mousePressEvent(self, event):
+        if self.rect().contains(event.position().toPoint()):
+            super().mousePressEvent(event)
+        else:       # only closes it; Qt forgets this if it is set before
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+            self.close()
 
     def closeEvent(self, event):
         """What was seen of it fades away over the window."""

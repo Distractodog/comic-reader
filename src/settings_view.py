@@ -507,7 +507,7 @@ class SettingsView(QWidget):
         if not (self.isVisible() and prefs.get_bool(prefs.ANIMATIONS)):
             self._show_section(at)
             return
-        self._change, self._change_at = (at, 1 if at > self._tabs.at else -1), time.monotonic()
+        self._change, self._change_at = (at, 1 if at > self._tabs.at else -1), time.perf_counter()
         self._tick.start()
 
     def _show_section(self, at: int) -> None:
@@ -529,14 +529,14 @@ class SettingsView(QWidget):
         """Come in like Cover's page: the old one is gone at once, the words follow from below."""
         if not prefs.get_bool(prefs.ANIMATIONS):
             return
-        self._old, self._opened = old, time.monotonic()
+        self._old, self._opened = old, time.perf_counter()
         self._body.hide()
         self._tick.start()
 
     def _step(self) -> None:
         busy = False
         if self._opened:
-            ms = (time.monotonic() - self._opened) * 1000
+            ms = (time.perf_counter() - self._opened) * 1000
             if ms >= motion.SETTINGS_OLD_MS and not self._old.isNull():
                 self._old = QPixmap()
                 self.update()
@@ -556,7 +556,7 @@ class SettingsView(QWidget):
 
     def _step_section(self) -> bool:
         at, side = self._change
-        ms = (time.monotonic() - self._change_at) * 1000
+        ms = (time.perf_counter() - self._change_at) * 1000
         page = self._panels.widget(at)
         if ms < motion.TAB_SWAP_MS:
             self._strength.setEnabled(True)

@@ -87,6 +87,7 @@ from library import (
 )
 import controls
 import icons
+import names
 import motion
 import prefs
 from archive_handler import open_comic
@@ -1740,6 +1741,11 @@ class BookshelfView(QWidget):
         self._nav_anim.setEndValue(0.0)
         self._nav_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._nav_anim.finished.connect(self._nav_overlay.hide)
+        self._scroll_to: int | None = None      # goal while the new page gets its height
+        self._scroll_kept = QTimer(self, singleShot=True, interval=300)
+        self._scroll_kept.timeout.connect(lambda: setattr(self, "_scroll_to", None))
+        self._scroll.verticalScrollBar().rangeChanged.connect(self._keep_scroll_place)
+        self._scrolled: dict = {}       # page -> how far it was scrolled when it was left
         self._shown_place: tuple | None = None
         self._page_back = False
         self._page_gone = False         # the old page was taken away already
@@ -2095,11 +2101,13 @@ class BookshelfView(QWidget):
 
     def _home_items(self, shelves: list[Shelf]) -> list:
         """The Library page: the bookshelves, then the folders and the comics that
-        lie loose beside them, as they are on the disk."""
+        lie loose beside them, as they are on the disk. Empty bookshelves come last."""
         home = self._library.home_folder()
         loose = [] if home is None else self._filter_comics(
             self._library.get_unsorted_comics_in_folder(home, sort_by=self._sort_by, order=self._sort_order))
-        items = self._sort_tile_items(shelves) + self._with_folders(self._home_folder_items(), loose)
+        empty = [s for s in shelves if not self._library.get_comics_in_shelf(s.id)]
+        items = (self._sort_tile_items([s for s in shelves if s not in empty])
+                 + self._with_folders(self._home_folder_items(), loose) + self._sort_tile_items(empty))
         return self._apply_custom_sort_items(items) if self._sort_by == "custom" else items
 
     def _folder_sort_settings_key(self, folder_path: str) -> str:
@@ -2372,7 +2380,7 @@ class BookshelfView(QWidget):
         """Run switch_fn, then change pages like Cover: the old one stays a moment,
         is gone at once, and the new one comes up from below. A page that only
         changed in itself, say in its order, fades over."""
-        started = time.monotonic()
+        started = time.perf_counter()
         vp = self._scroll.viewport()
         can_animate = self._scroll.isVisible() and vp.width() > 0 and vp.height() > 0
         self._page_wait.stop()
@@ -2382,11 +2390,17 @@ class BookshelfView(QWidget):
         self._nav_overlay.hide()
         grab = self._scroll.grab() if can_animate else None
         before = self._shown_place
+        self._wheel.stop()
+        self._scrolled[self._place()] = self._scroll.verticalScrollBar().value()
         switch_fn()
         self._switch_background()
         moved = self._shown_place = self._place()
         moved = moved != before
         if moved:
+            # Back at the place in the page where it was left, as in Cover.
+            self._scroll_to = self._scrolled.pop(self._shown_place, 0) if self._going_back else 0
+            self._keep_scroll_place()
+            self._scroll_kept.start()
             self._page_at = started
             self._focus_at, self._focus_shown = 0, False
         if grab is None or grab.isNull():
@@ -2403,7 +2417,11 @@ class BookshelfView(QWidget):
                         else (motion.PAGE_LEAVE_MS, motion.PAGE_EMPTY_MS))
         self._page_gone = False
         self._come_in(started + (leave + empty) / 1000, self._going_back)
-        self._page_wait.start(max(0, round((started + leave / 1000 - time.monotonic()) * 1000)))
+        self._page_wait.start(max(0, round((started + leave / 1000 - time.perf_counter()) * 1000)))
+
+    def _keep_scroll_place(self, *_) -> None:
+        if self._scroll_to is not None:
+            self._scroll.verticalScrollBar().setValue(self._scroll_to)
 
     def _come_in(self, at: float, back: bool) -> None:
         self._page_at, self._page_back = at, back
@@ -2414,14 +2432,14 @@ class BookshelfView(QWidget):
         self._page_anim.stop()
         self._page_gone = True
         self._come_in(at, back=True)
-        self._page_wait.start(max(0, round((at - time.monotonic()) * 1000)))
+        self._page_wait.start(max(0, round((at - time.perf_counter()) * 1000)))
 
     def _page_in(self) -> None:
         if not self._page_gone:
             self._page_gone = True
             self._nav_overlay.hide()
             self._nav_overlay.setPixmap(QPixmap())
-            self._page_wait.start(max(0, round((self._page_at - time.monotonic()) * 1000)))
+            self._page_wait.start(max(0, round((self._page_at - time.perf_counter()) * 1000)))
             return
         way = motion.PAGE_BACK_WAY if self._page_back else motion.PAGE_IN_WAY
         self._page_anim.setDuration(motion.PAGE_BACK_MS if self._page_back else motion.PAGE_IN_MS)
@@ -3359,6 +3377,7 @@ class BookshelfView(QWidget):
         )
 
     def _repopulate(self):
+        names.forget()
         scope = self._display_order_scope()
         if self._last_order_scope is not None and scope != self._last_order_scope:
             self._cancel_order_edit(silent=True, repopulate=False)
@@ -3683,7 +3702,7 @@ class BookshelfView(QWidget):
         if 0 <= index < len(self._ordered_tiles):
             tile = self._ordered_tiles[index]
             tile.apply_cover(QPixmap.fromImage(image))
-            wait = self._page_at - time.monotonic()
+            wait = self._page_at - time.perf_counter()
             if wait > -1.0:     # a page that just came in: its covers fade in, one after another
                 tile.fade_cover_in(round(max(0, wait) * 1000) + min(index, 30) * motion.COVER_FADE_STEP_MS)
 

@@ -4,12 +4,13 @@ import unittest
 from pathlib import Path
 
 import test_tags_and_mcp as base
-from PyQt6.QtCore import QPoint, QPointF, Qt
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QScrollArea, QWidget
 import bookshelf
 import motion
+import themes
 from main_window import MainWindow
 from scroll_bar import OverlayScrollBar
 from smooth_scroll import SmoothWheelScroller
@@ -128,6 +129,17 @@ class LikeCover(Window):
         w._on_escape()
         base.spin(0.25)
         self.assertEqual(w._sidebar._panel_w, 48)
+
+    def test_a_click_beside_a_menu_only_closes_it(self):
+        menu = themes.make_menu(self.shelf)
+        menu.addAction("One")
+        menu.popup(QPoint(300, 300))
+        base.spin(0.05)
+        beside = QPointF(-200, -100)
+        menu.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, beside, QPointF(menu.pos()) + beside,
+                                         Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        self.assertFalse(menu.isVisible())
+        self.assertTrue(menu.testAttribute(Qt.WidgetAttribute.WA_NoMouseReplay))     # or Qt presses what is under it
 
     def test_a_click_beside_the_open_rail_only_closes_it(self):
         self.enter()
