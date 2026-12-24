@@ -28,11 +28,12 @@ from PyQt6.QtWidgets import (
 
 import prefs
 import themes
+from smooth_scroll import SmoothWheelScroller
 from app_info import APP_DISPLAY_NAME, APP_REPO_URL, APP_VERSION
 from keybindings import ACTIONS, KeybindingManager
 
 SECTIONS: list[tuple[str, str]] = [
-    ("Appearance", "Theme, animations, tile size, and sidebar defaults."),
+    ("Appearance", "Theme, animations, tile size, shelves, and sidebar defaults."),
     ("Reading", "Default fit mode, reading mode, spread, zoom, and direction."),
     ("Ebook & Text", "Default font size and family for text EPUBs."),
     ("Library & Data", "Manage folders, the thumbnail cache, and import/export."),
@@ -218,6 +219,17 @@ class AppearancePanel(_SettingsPanel):
         )
         self._tile.currentIndexChanged.connect(self._on_tile)
         self._row("Bookshelf tile size", self._tile)
+
+        self._skip_single = QCheckBox("Open single-folder shelves directly")
+        self._skip_single.setChecked(prefs.get_bool(prefs.SKIP_SINGLE_FOLDER))
+        self._skip_single.toggled.connect(
+            lambda checked: prefs.set_value(prefs.SKIP_SINGLE_FOLDER, checked)
+        )
+        self._row(
+            "Shelves",
+            self._skip_single,
+            hint="Skip the folder grid when a shelf holds only one folder.",
+        )
 
         self._sidebar = _combo(
             [("Collapsed", False), ("Expanded", True)],
@@ -686,6 +698,7 @@ class SettingsView(QWidget):
             scroll.viewport().installEventFilter(self)
             self._scroll_viewports.add(scroll.viewport())
             self._scroll_viewports.add(scroll)
+            SmoothWheelScroller(scroll)
 
         root.addWidget(header)
         root.addWidget(self._tab_bar)

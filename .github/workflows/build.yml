@@ -13,17 +13,17 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact_name: ComicReader-Windows
-            binary_name: ComicReader-Windows
-            artifact_path: dist/ComicReader-Windows.exe
+            artifact_name: Dokusha-Windows
+            binary_name: Dokusha-Windows
+            artifact_path: dist/Dokusha-Windows.exe
           - os: macos-latest
-            artifact_name: ComicReader-macOS
-            binary_name: ComicReader-macOS
-            artifact_path: dist/Cover 2.0.app
+            artifact_name: Dokusha-macOS
+            binary_name: Dokusha-macOS
+            artifact_path: dist/Dokusha.app
           - os: ubuntu-latest
-            artifact_name: ComicReader-Linux
-            binary_name: ComicReader-Linux
-            artifact_path: dist/ComicReader-Linux
+            artifact_name: Dokusha-Linux
+            binary_name: Dokusha-Linux
+            artifact_path: dist/Dokusha-Linux
     runs-on: ${{ matrix.os }}
 
     steps:

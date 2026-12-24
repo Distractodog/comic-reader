@@ -1,4 +1,4 @@
-"""MCP server exposing the Cover 2.0 / Comic Reader library as callable tools.
+"""MCP server exposing the Dokusha / Comic Reader library as callable tools.
 
 This is a thin wrapper over `src/library.py` — every tool maps to an existing
 `Library` method, so it can only do what the app's own UI can do. It opens the
@@ -8,7 +8,7 @@ hardcoded path), so changes here show up in the app after a refresh/relaunch.
 Run by Claude via .mcp.json; not part of the shipped PyInstaller app.
 
 SAFETY: the app keeps the DB open while running. SQLite WAL tolerates this, but
-the app won't see writes until it reloads. Prefer to quit Cover 2.0 before bulk
+the app won't see writes until it reloads. Prefer to quit Dokusha before bulk
 edits. Use `app_status` to check whether the app is currently running.
 """
 
@@ -31,8 +31,9 @@ from app_info import APP_INTERNAL_NAME, APP_ORGANIZATION  # noqa: E402
 QCoreApplication.setOrganizationName(APP_ORGANIZATION)
 QCoreApplication.setApplicationName(APP_INTERNAL_NAME)
 
+from archive_handler import open_comic  # noqa: E402
 from library import Library, _default_db_path  # noqa: E402
-from mcp.server.fastmcp import FastMCP  # noqa: E402
+from mcp.server.fastmcp import FastMCP, Image  # noqa: E402
 
 mcp = FastMCP("comic-library")
 
@@ -99,7 +100,7 @@ def _full(c) -> dict:
 
 @mcp.tool()
 def app_status() -> dict:
-    """Report the database path and whether the Cover 2.0 app is currently
+    """Report the database path and whether the Dokusha app is currently
     running. Check this before bulk edits — writes made while the app is open
     won't appear until it is reloaded."""
     with _lib() as lib:
@@ -111,7 +112,7 @@ def app_status() -> dict:
         "comic_count": len(comics),
         "folder_count": len(folders),
         "advice": (
-            "App is running — quit Cover 2.0 (Cmd+Q) before bulk edits, or "
+            "App is running — quit Dokusha (Cmd+Q) before bulk edits, or "
             "reload it afterward to see changes."
             if _app_is_running() else
             "App not running — safe to edit."
@@ -366,6 +367,89 @@ def clear_folder_cover(folder_path: str) -> dict:
     with _lib() as lib:
         lib.clear_folder_cover(folder_path)
         return {"ok": True, "folder_path": folder_path}
+
+
+# --------------------------------------------------------------------------- #
+# Page images (for visual tagging)                                             #
+# --------------------------------------------------------------------------- #
+
+# Pages are downscaled and re-encoded as JPEG before leaving this process. A
+# raw comic page is often 2-10 MB of PNG; that is wasteful to ship through MCP
+# and models don't read detail beyond ~1024px anyway.
+_MAX_IMAGE_WIDTH = 1024
+
+
+def _to_jpeg(raw: bytes, max_width: int) -> bytes:
+    """Downscale to `max_width` (never upscale) and encode as JPEG."""
+    from io import BytesIO
+    from PIL import Image as PILImage
+
+    img = PILImage.open(BytesIO(raw))
+    # JPEG has no alpha and no palette; flatten anything else onto white.
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    if img.width > max_width:
+        height = round(img.height * max_width / img.width)
+        img = img.resize((max_width, height), PILImage.LANCZOS)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=80)
+    return buf.getvalue()
+
+
+@mcp.tool()
+def get_comic_cover(comic_id: int, max_width: int = _MAX_IMAGE_WIDTH) -> Image:
+    """Return a comic's cover thumbnail as an image, for visual inspection.
+
+    Cheaper than `get_comic_page` — reads the already-generated thumbnail from
+    disk instead of opening the archive. Use this first when tagging by look;
+    fall back to `get_comic_page` when the cover is missing or uninformative.
+    """
+    with _lib() as lib:
+        comic = lib.get_comic_by_id(comic_id)
+    if comic is None:
+        raise ValueError(f"No comic with id {comic_id}")
+    if not comic.cover_path or not Path(comic.cover_path).is_file():
+        raise ValueError(
+            f"No cover on disk for comic {comic_id}. Use get_comic_page instead."
+        )
+    raw = Path(comic.cover_path).read_bytes()
+    return Image(data=_to_jpeg(raw, max_width), format="jpeg")
+
+
+@mcp.tool()
+def get_comic_page(
+    comic_id: int, page_index: int = 0, max_width: int = _MAX_IMAGE_WIDTH
+) -> Image:
+    """Return one page of a comic as an image, for visual inspection.
+
+    `page_index` is 0-based. Opens the archive directly, so it works for every
+    supported format (cbz/cbr/cb7/cbt/pdf/image-epub/image folder). Text EPUBs
+    have no page images and will error — read their metadata instead.
+
+    Opening an archive is not free; prefer `get_comic_cover`, and sample a few
+    pages rather than walking a whole book.
+    """
+    with _lib() as lib:
+        comic = lib.get_comic_by_id(comic_id)
+    if comic is None:
+        raise ValueError(f"No comic with id {comic_id}")
+    if not Path(comic.file_path).is_file():
+        raise ValueError(f"File is missing from disk: {comic.file_path}")
+
+    with open_comic(comic.file_path) as reader:
+        total = reader.page_count()
+        if total == 0:
+            raise ValueError(
+                f"Comic {comic_id} has no page images "
+                "(a text EPUB, or an unreadable archive)."
+            )
+        if not 0 <= page_index < total:
+            raise ValueError(
+                f"page_index {page_index} out of range; comic has {total} pages."
+            )
+        raw = reader.get_page_bytes(page_index)
+
+    return Image(data=_to_jpeg(raw, max_width), format="jpeg")
 
 
 if __name__ == "__main__":

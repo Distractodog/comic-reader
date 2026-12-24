@@ -8,6 +8,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
 
+from smooth_scroll import SmoothWheelScroller
 from viewer import CLICK_ZONE_FRACTION  # center band = same as single-page reader
 
 _BUFFER_PX = 600     # pixels above/below viewport to preload
@@ -165,6 +166,7 @@ class WebtoonViewer(QScrollArea):
         self._render_timer.timeout.connect(self._flush_renders)
 
         self.verticalScrollBar().valueChanged.connect(self._on_scroll)
+        self._smooth_wheel = SmoothWheelScroller(self)
 
     # ----- Event filter for mouse tracking -----
 
@@ -283,6 +285,7 @@ class WebtoonViewer(QScrollArea):
     def _scroll_by_fraction(self, fraction: float) -> None:
         """Smoothly scroll down by *fraction* of the viewport height."""
         sb = self.verticalScrollBar()
+        self._smooth_wheel.stop()
         delta = int(self.viewport().height() * fraction)
         # Stack rapid clicks onto the in-flight animation's destination so each
         # tap advances another step instead of restarting from the same spot.

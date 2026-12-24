@@ -1,9 +1,9 @@
-/* Native launcher for Cover 2.0.app.
+/* Native launcher for Dokusha.app.
  *
- * When the .app sits inside its source repo (the normal local-dev case) it runs
- * the LIVE src/ and venv directly, so code edits are reflected on the next launch
- * with no re-sync step. If the live tree is missing (e.g. the .app was copied out
- * standalone) it falls back to the bundled copy under Contents/Resources/app.
+ * Prefers LIVE src/ and venv so code edits show on the next launch:
+ *   1) Adjacent repo (<repo>/Dokusha.app) — normal local-dev layout
+ *   2) Path in Contents/Resources/live-repo.txt — used by copies in /Applications
+ * Falls back to the bundled copy under Contents/Resources/app if neither works.
  */
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -63,30 +63,60 @@ static int launch(const char *boot_path) {
     char bundle_python[PATH_MAX];
 
     parent_directory(boot_path, macos_dir, sizeof(macos_dir));
-    snprintf(bundle_python, sizeof(bundle_python), "%s/Cover 2.0", macos_dir);
+    snprintf(bundle_python, sizeof(bundle_python), "%s/Dokusha", macos_dir);
 
     if (access(bundle_python, X_OK) != 0) {
-        fprintf(stderr, "Cover 2.0: bundled runtime not found at %s\n", bundle_python);
+        fprintf(stderr, "Dokusha: bundled runtime not found at %s\n", bundle_python);
         return 1;
     }
 
-    /* The .app is <repo>/Cover 2.0.app, so the repo root is three levels up
-     * from Contents/MacOS. Prefer the live source tree there so edits are
-     * always picked up without re-running setup_macos_app.sh. */
+    /* Prefer LIVE source when available:
+     * 1) Adjacent repo: .app lives at <repo>/Dokusha.app (three levels up
+     *    from Contents/MacOS) — normal local-dev layout.
+     * 2) Path recorded in Contents/Resources/live-repo.txt — used when a real
+     *    copy of the .app is installed somewhere else (e.g. /Applications). */
+    char repo_candidates[2][PATH_MAX];
+    int n_candidates = 0;
+
     char repo_unresolved[PATH_MAX];
-    char repo_root[PATH_MAX];
     snprintf(repo_unresolved, sizeof(repo_unresolved), "%s/../../..", macos_dir);
-    if (realpath(repo_unresolved, repo_root)) {
+    if (realpath(repo_unresolved, repo_candidates[n_candidates])) {
+        n_candidates++;
+    }
+
+    char marker_unresolved[PATH_MAX];
+    char marker_path[PATH_MAX];
+    snprintf(marker_unresolved, sizeof(marker_unresolved),
+             "%s/../Resources/live-repo.txt", macos_dir);
+    if (realpath(marker_unresolved, marker_path)) {
+        FILE *fp = fopen(marker_path, "r");
+        if (fp) {
+            char line[PATH_MAX];
+            if (fgets(line, sizeof(line), fp)) {
+                size_t len = strlen(line);
+                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+                    line[--len] = '\0';
+                }
+                if (len > 0 && realpath(line, repo_candidates[n_candidates])) {
+                    n_candidates++;
+                }
+            }
+            fclose(fp);
+        }
+    }
+
+    for (int i = 0; i < n_candidates; i++) {
         char live_src[PATH_MAX];
         char live_main[PATH_MAX];
         char live_sp[PATH_MAX];
-        snprintf(live_src, sizeof(live_src), "%s/src", repo_root);
-        snprintf(live_main, sizeof(live_main), "%s/src/main.py", repo_root);
+        snprintf(live_src, sizeof(live_src), "%s/src", repo_candidates[i]);
+        snprintf(live_main, sizeof(live_main), "%s/src/main.py", repo_candidates[i]);
         snprintf(live_sp, sizeof(live_sp),
-                 "%s/venv/lib/python3.12/site-packages", repo_root);
+                 "%s/venv/lib/python3.12/site-packages", repo_candidates[i]);
 
         if (access(live_main, R_OK) == 0 && access(live_sp, R_OK) == 0) {
-            return run(bundle_python, repo_root, live_src, live_main, live_sp, 1);
+            return run(bundle_python, repo_candidates[i], live_src, live_main,
+                       live_sp, 1);
         }
     }
 
@@ -95,7 +125,7 @@ static int launch(const char *boot_path) {
     char app_root[PATH_MAX];
     snprintf(app_unresolved, sizeof(app_unresolved), "%s/../Resources/app", macos_dir);
     if (!realpath(app_unresolved, app_root)) {
-        fprintf(stderr, "Cover 2.0: app files missing (live or bundled). Run scripts/setup_macos_app.sh\n");
+        fprintf(stderr, "Dokusha: app files missing (live or bundled). Run scripts/setup_macos_app.sh\n");
         return 1;
     }
 
@@ -107,11 +137,11 @@ static int launch(const char *boot_path) {
     snprintf(bundled_sp, sizeof(bundled_sp), "%s/site-packages", app_root);
 
     if (access(bundled_main, R_OK) != 0) {
-        fprintf(stderr, "Cover 2.0: main.py not found at %s\n", bundled_main);
+        fprintf(stderr, "Dokusha: main.py not found at %s\n", bundled_main);
         return 1;
     }
     if (access(bundled_sp, R_OK) != 0) {
-        fprintf(stderr, "Cover 2.0: bundled packages not found at %s\n", bundled_sp);
+        fprintf(stderr, "Dokusha: bundled packages not found at %s\n", bundled_sp);
         return 1;
     }
 

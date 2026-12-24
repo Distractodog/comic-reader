@@ -1,9 +1,9 @@
 #!/bin/bash
-# Build/rebuild the local macOS Cover 2.0.app launcher.
+# Build/rebuild the local macOS Dokusha.app launcher.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${ROOT}/Cover 2.0.app"
+APP="${ROOT}/Dokusha.app"
 ICNS="${ROOT}/src/assets/app-icon.icns"
 ENTITLEMENTS="${ROOT}/scripts/entitlements.plist"
 LAUNCHER_SRC="${ROOT}/scripts/macos_launcher.c"
@@ -31,17 +31,21 @@ candidate = base / "Resources/Python.app/Contents/MacOS/Python"
 print(candidate if candidate.exists() else pathlib.Path(sys.executable).resolve())
 PY
 )"
-ln -sf "${FRAMEWORK_PYTHON}" "${MACOS}/Cover 2.0"
+ln -sf "${FRAMEWORK_PYTHON}" "${MACOS}/Dokusha"
 
 REQ_HASH="$(shasum -a 256 "${ROOT}/requirements.txt" | awk '{print $1}')"
 if [[ ! -f "${APP_PAYLOAD}/.deps-stamp" ]] || [[ "$(cat "${APP_PAYLOAD}/.deps-stamp")" != "$REQ_HASH" ]]; then
-  echo "Syncing Python packages into Cover 2.0.app (runs when requirements.txt changes)..."
+  echo "Syncing Python packages into Dokusha.app (runs when requirements.txt changes)..."
   rsync -a --delete "${ROOT}/venv/lib/python3.12/site-packages/" "${APP_PAYLOAD}/site-packages/"
   echo "$REQ_HASH" > "${APP_PAYLOAD}/.deps-stamp"
 fi
 
-echo "Syncing app source into Cover 2.0.app..."
+echo "Syncing app source into Dokusha.app..."
 rsync -a --delete --exclude '__pycache__/' "${ROOT}/src/" "${APP_PAYLOAD}/src/"
+
+# Absolute repo path so copies of this .app (e.g. in /Applications) still run
+# live src/ + venv from this project instead of only the bundled fallback.
+printf '%s\n' "$ROOT" > "${RESOURCES}/live-repo.txt"
 
 if [[ ! -f "${APP}/Contents/Info.plist" ]]; then
   cat > "${APP}/Contents/Info.plist" <<'PLIST'
@@ -52,7 +56,7 @@ if [[ ! -f "${APP}/Contents/Info.plist" ]]; then
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Cover 2.0</string>
+    <string>Dokusha</string>
     <key>CFBundleExecutable</key>
     <string>boot</string>
     <key>CFBundleIconFile</key>
@@ -62,7 +66,7 @@ if [[ ! -f "${APP}/Contents/Info.plist" ]]; then
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Cover 2.0</string>
+    <string>Dokusha</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -94,9 +98,9 @@ codesign --force --deep --sign - --entitlements "$ENTITLEMENTS" "$APP" 2>/dev/nu
 
 echo "Built ${APP}"
 echo ""
-echo "When launched from this repo folder, Cover 2.0.app runs your LIVE src/ and"
-echo "venv directly — edit files in src/ and just relaunch; no re-sync needed."
-echo "Re-run this script only after: changing the launcher/icon/Info.plist, or to"
-echo "refresh the bundled fallback copy used if the .app is moved out standalone."
-echo "First launch: right-click Cover 2.0.app → Open → Open."
-echo "Backup launcher: double-click Launch Cover 2.0.command"
+echo "Dokusha.app runs your LIVE src/ and venv (from this repo or via"
+echo "Contents/Resources/live-repo.txt) — edit files in src/ and just relaunch."
+echo "Re-run this script after changing the launcher/icon/Info.plist, or before"
+echo "copying the .app into /Applications so live-repo.txt stays correct."
+echo "First launch: right-click Dokusha.app → Open → Open."
+echo "Backup launcher: double-click Launch Dokusha.command"

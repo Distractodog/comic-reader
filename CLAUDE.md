@@ -14,7 +14,7 @@ A standalone Windows desktop comic book reader app. Single-window app that opens
 
 Before doing any work on this project:
 
-1. **⛔ READ THE RELATED OBSIDIAN NOTES FIRST — THIS IS MANDATORY, DO IT EVERY TIME WITHOUT BEING ASKED.** This is the step agents keep skipping and the user is tired of having to remind every single one. It is not optional — not for quick questions, not for "I just need to check one thing," not for read-only tasks. The Obsidian notes are the real source of truth for the current state, recent decisions, and gotchas; **this CLAUDE.md lags behind them.** Skipping the notes means you act on stale context and repeat mistakes the user already paid to solve. So: **read the relevant Obsidian notes BEFORE you answer anything or touch any code.** The vault is at `~/Documents/Obsidian Vault`. Search it for comic-reader / Cover 2.0 / Dokusha notes (e.g. glob `*omic*`, `*Cover 2*`, and `*Dokusha*`) and read the relevant ones — at minimum the roadmap note and the most recent sessions — so you pick up the current state, recent decisions, and gotchas before touching code. Note that this app was previously called **"Comic Reader"**, then **"Cover 2.0"**, and is now **"Dokusha"** — older notes use the older names.
+1. **This file is the main source for the project (the owner, 2026-12-23).** The Obsidian notes are history: open one only when a task needs the background, and check it against the code. If a note and this file disagree, check the code, then fix this file. Keep this file current when something important changes. The vault is at `~/Documents/Obsidian Vault`; older notes call the app "Comic Reader" or "Cover 2.0".
 2. **Read the Documents CLAUDE.md** at `~/Documents/CLAUDE.md` — it holds the session-time-tracking and "compile to Obsidian" rules that apply to all work in Documents.
 
 ## User context (important)
@@ -75,7 +75,7 @@ comic-reader/
 │   ├── dictionary_lookup.py # Offline GCIDE dictionary query
 │   └── dictionary_dialog.py # Word look-up dialog for the ebook reader
 ├── tools/
-│   ├── library_mcp.py       # FastMCP server (~24 tools) over library.py — dev-only, NOT shipped
+│   ├── library_mcp.py       # FastMCP server (~26 tools) over library.py + page images — dev-only, NOT shipped
 │   └── requirements-tools.txt
 ├── scripts/
 │   ├── build_dictionary.py  # Builds the bundled GCIDE dictionary SQLite
@@ -129,7 +129,7 @@ comic-reader/
 - **Context-menu cleanup + Favorites** (schema v15, `87f61b3` + follow-ups): ★/☆ favorites, Favorites/Recently-Added filters; trimmed shelf/folder/comic tile menus (Series submenu, Cover & Background submenu, smart Rescan).
 - **Settings page redesign** (see the Settings section below — now a floating overlay with a horizontal tab bar, NOT the QListWidget-nav stack page originally planned).
 - **Home redesign** (2026-06-13): folder-based home replaced with shelves + loose comics; slim icon sidebar rail; covers moved to persistent AppData.
-- **Library MCP server** (2026-06-13): `tools/library_mcp.py`, ~24 tools wrapping `library.py`, registered for Claude Code + Desktop. Dev-only, not shipped. **Quit the app before bulk edits** (shared SQLite). Registered as MCP `comic-library` (tools visible this session, e.g. `mcp__comic-library__*`).
+- **Library MCP server** (2026-06-13): `tools/library_mcp.py`, ~26 tools wrapping `library.py` (incl. `get_comic_cover` / `get_comic_page`, which return downscaled JPEGs for AI visual tagging), registered for Claude Code + Desktop. Dev-only, not shipped. **Quit the app before bulk edits** (shared SQLite). Registered as MCP `comic-library` (tools visible this session, e.g. `mcp__comic-library__*`).
 
 ### Earlier offline Phase 5 work (as of 2026-06-04) — DB was at v13
   - Item 40: per-comic fit mode + zoom (schema v8)

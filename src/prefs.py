@@ -17,6 +17,7 @@ THEME = "appearance/theme"                  # 'dark' | 'light'
 ANIMATIONS = "appearance/animations"        # bool — bookshelf<->reader fade
 TILE_SIZE = "appearance/tile_size"          # 'small' | 'medium' | 'large'
 SIDEBAR_EXPANDED = "appearance/sidebar_expanded"  # bool
+SKIP_SINGLE_FOLDER = "appearance/skip_single_folder"  # bool — shelf with one folder opens straight to its comics
 
 DEFAULT_FIT = "reading/fit_mode"            # 'actual' | 'width' | 'page'
 DEFAULT_MODE = "reading/reading_mode"       # 'single' | 'webtoon'
@@ -37,6 +38,7 @@ _DEFAULTS = {
     ANIMATIONS: True,
     TILE_SIZE: "medium",
     SIDEBAR_EXPANDED: False,
+    SKIP_SINGLE_FOLDER: True,
     DEFAULT_FIT: "page",
     DEFAULT_MODE: "single",
     DEFAULT_SPREAD: True,

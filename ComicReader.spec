@@ -9,7 +9,7 @@ from PyInstaller.utils.hooks import collect_data_files
 
 ROOT = Path.cwd()
 binary_name = os.environ.get("COMIC_READER_BINARY_NAME", "ComicReader")
-app_display_name = os.environ.get("COMIC_READER_APP_NAME", "Cover 2.0")
+app_display_name = os.environ.get("COMIC_READER_APP_NAME", "Dokusha")
 
 ASSETS_DIR = ROOT / "src" / "assets"
 

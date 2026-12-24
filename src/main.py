@@ -55,7 +55,11 @@ def main():
 
     icon = app_icon()
     if icon is not None:
-        app.setWindowIcon(icon)
+        # macOS already shows the bundle's own .icns for the Dock tile;
+        # overriding it here at runtime replaces that polished icon with
+        # this flat PNG and loses the proper masking/appearance handling.
+        if sys.platform != "darwin":
+            app.setWindowIcon(icon)
 
     window = MainWindow()
     if icon is not None:

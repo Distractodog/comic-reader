@@ -66,7 +66,9 @@ from library import (
     Shelf,
     apply_custom_display_order_items,
 )
+import prefs
 import themes
+from smooth_scroll import SmoothWheelScroller
 
 
 def _hex_to_rgba(hex_color: str, alpha: int) -> str:
@@ -1553,6 +1555,7 @@ class BookshelfView(QWidget):
         # Re-fit the background whenever the viewport resizes — this also catches
         # the scrollbar appearing/disappearing, which doesn't resize the view itself.
         self._scroll.viewport().installEventFilter(self)
+        SmoothWheelScroller(self._scroll)
         self._scroll.viewport().setAcceptDrops(True)
         root.addWidget(self._scroll)
 
@@ -1584,7 +1587,7 @@ class BookshelfView(QWidget):
         self._maybe_migrate_background_storage()
         self._migrate_all_background_entries()
         # Defer first paint — grab() during __init__ (before the event loop runs) can
-        # stall the Dock bounce on macOS when launched as Cover 2.0.app.
+        # stall the Dock bounce on macOS when launched as Dokusha.app.
         QTimer.singleShot(0, self._show_folders)
         self.shelf_changed.connect(self._on_shelf_membership_changed)
 
@@ -1600,8 +1603,10 @@ class BookshelfView(QWidget):
 
     def _on_back_clicked(self):
         if self._current_shelf_id is not None and self._current_folder is not None:
-            self._show_shelf_folders()
-            return
+            # A shelf that skipped its one-folder grid goes straight back home.
+            if self._sole_shelf_folder(self._current_shelf_id) != self._current_folder:
+                self._show_shelf_folders()
+                return
         self._search_timer.stop()
         self._search_query = ""
         self._in_search = False
@@ -2220,9 +2225,17 @@ class BookshelfView(QWidget):
             self.folder_entered.emit(True)
         self._nav_transition(do)
 
+    def _sole_shelf_folder(self, shelf_id: int) -> str | None:
+        """The shelf's only folder when the skip-single-folder pref is on, else None."""
+        if not prefs.get_bool(prefs.SKIP_SINGLE_FOLDER):
+            return None
+        folders = self._library.get_shelf_folders(shelf_id)
+        return folders[0].path if len(folders) == 1 else None
+
     def show_shelf(self, shelf_id: int, shelf_name: str):
         def do():
-            self._current_folder = None
+            sole_folder = self._sole_shelf_folder(shelf_id)
+            self._current_folder = sole_folder
             self._current_shelf_id = shelf_id
             self._current_shelf_name = shelf_name
             self._exit_selection_mode()
@@ -2230,11 +2243,14 @@ class BookshelfView(QWidget):
             self._show_hidden_mode = False
             self._currently_reading_mode = False
             self._bookmarks_mode = False
-            self._header.set_shelf_mode(shelf_name)
+            if sole_folder is not None:
+                self._header.set_comic_mode(shelf_name)
+            else:
+                self._header.set_shelf_mode(shelf_name)
             self._restore_view_sort()
             self._last_n_cols = 0
             self._repopulate()
-            self.folder_entered.emit(False)
+            self.folder_entered.emit(sole_folder is not None)
         self._nav_transition(do)
 
     def _show_shelf_folders(self):
