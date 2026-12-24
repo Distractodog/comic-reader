@@ -291,6 +291,7 @@ class _ReaderBar(QWidget):
     fit_requested = pyqtSignal()
     page_mode_requested = pyqtSignal()
     manga_requested = pyqtSignal()
+    translate_requested = pyqtSignal()
     fullscreen_requested = pyqtSignal()
     HEIGHT = 48
 
@@ -315,6 +316,8 @@ class _ReaderBar(QWidget):
         self._title.setFont(themes.ui_font(15, QFont.Weight.Bold))
         self._title.setStyleSheet("background: transparent;")
         layout.addWidget(self._title, 1)
+        self._translate_btn = tool("translate", "Translate", "Make an English copy", self.translate_requested)
+        self._translate_btn.hide()
         self._bookmark_btn = tool("bookmark", "Bookmark", "Bookmarks", self.bookmark_requested)
         self._fit_btn = tool("fit", "Fit both", "Fit image", self.fit_requested)
         self._page_mode_btn = tool("pages", "Two pages", "Page layout", self.page_mode_requested)
@@ -335,7 +338,8 @@ class _ReaderBar(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for btn in (self._bookmark_btn, self._fit_btn, self._page_mode_btn, self._manga_btn):
+        for btn in (self._translate_btn, self._bookmark_btn, self._fit_btn,
+                    self._page_mode_btn, self._manga_btn):
             btn.show_words(self.width() >= 900)
 
     def set_comic_tools_visible(self, visible: bool) -> None:
@@ -343,6 +347,12 @@ class _ReaderBar(QWidget):
         for btn in (self._bookmark_btn, self._fit_btn,
                     self._page_mode_btn, self._manga_btn):
             btn.setVisible(visible)
+
+    def set_translate(self, state: str) -> None:
+        """'' hides the button, 'can' offers it, 'busy' says it is under way."""
+        self._translate_btn.setVisible(bool(state))
+        self._translate_btn.set_on(state == "busy")
+        self._translate_btn.set_words("Translating" if state == "busy" else "Translate")
 
     @staticmethod
     def _btn_global_pos(btn: QPushButton) -> QPoint:
@@ -509,6 +519,7 @@ from ebook_viewer import EbookViewer
 from epub_book import EpubBook, is_text_epub
 from keybindings import ACTIONS, KeybindingDialog, KeybindingManager
 from library import Library, ReadingSettings, Shelf
+from translating import can_translate
 from library_scanner import SCANNABLE_EXTENSIONS, LibraryScanner
 from preloader import PageCache, PagePreloader
 from settings_view import SettingsView
@@ -1072,6 +1083,7 @@ class MainWindow(QMainWindow):
         self._reader_bar.fit_requested.connect(self._show_fit_menu)
         self._reader_bar.page_mode_requested.connect(self._show_page_mode_menu)
         self._reader_bar.manga_requested.connect(self._toggle_manga)
+        self._reader_bar.translate_requested.connect(self._translate_current)
         self._reader_bar.fullscreen_requested.connect(self._toggle_window_fullscreen)
         self._reader_bar_opacity = QGraphicsOpacityEffect(self._reader_bar)
         self._reader_bar.setGraphicsEffect(self._reader_bar_opacity)
@@ -1188,6 +1200,7 @@ class MainWindow(QMainWindow):
         self._bookshelf.rescan_all_requested.connect(self.rescan_all_folders)
         self._bookshelf.export_shelf_requested.connect(self.export_shelf)
         self._bookshelf.folder_rescan_requested.connect(self.rescan_folder)
+        self._bookshelf.translator.changed.connect(self._sync_translate_button)
         self._bookshelf.comics_delete_requested.connect(self._prepare_comics_for_deletion)
         self.viewer.page_forward.connect(self.next_page)
         self.viewer.page_back.connect(self.prev_page)
@@ -1234,6 +1247,19 @@ class MainWindow(QMainWindow):
         self._library_watch.setInterval(2000)
         self._library_watch.timeout.connect(self._check_library_changes)
         self._library_watch.start()
+
+    def _sync_translate_button(self) -> None:
+        translator, comic_id = self._bookshelf.translator, self._current_comic_id
+        comic = self._library.get_comic_by_id(comic_id) if comic_id is not None else None
+        state = ""
+        if comic and translator.available and can_translate(comic.file_path):
+            job = translator.job_for(comic_id)
+            state = "can" if not job else "" if job["state"] == "ready" else "busy"
+        self._reader_bar.set_translate(state)
+
+    def _translate_current(self) -> None:
+        if self._current_comic_id is not None:
+            self._bookshelf.translator.start([self._current_comic_id])
 
     def _check_library_changes(self) -> None:
         """Show changes another program made, such as an AI adding tags."""
@@ -2319,6 +2345,8 @@ class MainWindow(QMainWindow):
                 defaults.zoom or 1.0,
             )
 
+        self._sync_translate_button()
+
         # Apply global reading prefs that aren't per-comic.
         self.viewer.set_click_nav(prefs.get_bool(prefs.CLICK_NAV))
         self.viewer.set_animate(prefs.get_bool(prefs.PAGE_ANIM))
@@ -2451,6 +2479,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_DISPLAY_NAME} — {title}")
         self._reader_bar.set_title(title)
         self._reader_bar.set_comic_tools_visible(False)
+        self._reader_bar.set_translate("")
         # Hide comic-only chrome.
         self._reader_footer.setVisible(False)
         self._thumb_strip.setVisible(False)
@@ -3297,6 +3326,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._library_watch.stop()
+        self._bookshelf.translator.stop()
         self._stop_preloader()
         if self._scanner:
             self._scanner.cancel()

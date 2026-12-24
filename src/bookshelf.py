@@ -75,6 +75,7 @@ import icons
 import prefs
 import themes
 from tags_view import ChipFlow, TagDialog, TagsPage
+from translating import TranslateBar, Translator, can_translate
 from smooth_scroll import SmoothWheelScroller
 
 
@@ -577,6 +578,7 @@ class ComicTile(_Tile):
         self._file_drag_enabled = False
         self._reorder_enabled = False
         self._reorder_key = f"comic:{comic.id}"
+        self._note = ""
         self._reorder_drop_hint: str | None = None
         self._selection_mode = False
         self._press_pos: QPoint | None = None
@@ -703,7 +705,15 @@ class ComicTile(_Tile):
         _paint_reorder_drop_hint(painter, TILE_W, self._tile_h, self._reorder_drop_hint)
         self._draw_hover_outline(painter)
 
+    def set_note(self, text: str) -> None:
+        """Shown in place of the reading status, for example while translating."""
+        if text != self._note:
+            self._note = text
+            self.update()
+
     def _status_text(self) -> str:
+        if self._note:
+            return self._note
         if self._comic.read_status == "read":
             return "Read"
         if self._comic.read_status == "in_progress" and self._comic.page_count > 0:
@@ -1467,6 +1477,14 @@ class BookshelfView(QWidget):
         self._scroll.viewport().setAcceptDrops(True)
         root.addWidget(self._scroll)
 
+        self.translator = Translator(library, self)
+        self.translator.library_changed.connect(self._after_translation)
+        self.translator.changed.connect(self._grid_statuses)
+        self._translate_bar = TranslateBar(self.translator)
+        self._translate_bar.read_requested.connect(self.comic_opened)
+        self._translate_bar.drop_requested.connect(self._drop_originals)
+        root.addWidget(self._translate_bar)
+
         # Fixed background image — content area only (never under the header row).
         self._last_backdrop: str | None = None
         self._bg_key: tuple | None = None
@@ -2095,6 +2113,7 @@ class BookshelfView(QWidget):
             "#HeaderChrome { background: transparent; border: none; }"
         )
         self._top_row_color = QColor(c["sidebar_bg"])
+        self._translate_bar.apply_theme()
         self.update()
         self._apply_background()
         self.refresh()
@@ -2376,6 +2395,25 @@ class BookshelfView(QWidget):
         if self._selection_mode:
             self._exit_selection_mode()
         self.refresh_in_place()
+
+    def _translate(self, comic_ids: list[int]) -> None:
+        self.translator.start(comic_ids)
+        if self._selection_mode:
+            self._exit_selection_mode()
+
+    def _after_translation(self) -> None:
+        if not self.is_busy():
+            self.refresh_in_place()
+
+    def _grid_statuses(self) -> None:
+        for comic_id, tile in self._comic_tiles.items():
+            tile.set_note(self.translator.short(comic_id))
+
+    def _drop_originals(self, jobs: list[dict]) -> None:
+        self.comics_delete_requested.emit([j["comic"] for j in jobs])  # closes it in the reader
+        problems = [p for j in jobs if (p := self.translator.drop_original(j))]
+        if problems:
+            QMessageBox.warning(self, "Original kept", "\n".join(dict.fromkeys(problems)))
 
     def is_busy(self) -> bool:
         return self._selection_mode or self._order_editing
@@ -3089,6 +3127,7 @@ class BookshelfView(QWidget):
                     # Loose comic on the home grid — drag it onto a shelf to file it.
                     tile.set_file_drag_enabled(not reorder_ok)
                 self._comic_tiles[item.id] = tile
+                tile.set_note(self.translator.short(item.id))
 
             self._ordered_tiles.append(tile)
             row_layout.addWidget(tile)
@@ -3173,6 +3212,17 @@ class BookshelfView(QWidget):
             menu.exec(QPoint(gx, gy))
             return
 
+        if self.translator.available:
+            sendable = [
+                i for i in target_ids
+                if not self.translator.job_for(i)
+                and (c := self._library.get_comic_by_id(i)) and can_translate(c.file_path)
+            ]
+            if sendable:
+                menu.addAction(
+                    f"Translate to English ({len(sendable)} selected)" if is_multi
+                    else "Translate to English"
+                ).triggered.connect(lambda: self._translate(sendable))
         menu.addAction(f"Tags… ({n} selected)" if is_multi else "Tags…").triggered.connect(
             lambda: self._edit_tags(target_ids)
         )

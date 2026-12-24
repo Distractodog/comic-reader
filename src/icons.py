@@ -131,12 +131,23 @@ def _sort(p):
         _line(p, 11, y, x, y)
 
 
+def _translate(p):
+    # A page in one language becoming a page in another.
+    _poly(p, (1.5, 2), (11, 2), (11, 6))
+    _poly(p, (1.5, 2), (1.5, 12), (5, 12))
+    _line(p, 4, 5, 8.5, 5)
+    _line(p, 4, 8.2, 5.5, 8.2)
+    _poly(p, (8, 8.5), (18.5, 8.5), (18.5, 18.5), (8, 18.5), close=True)
+    _poly(p, (10.6, 16.2), (13.25, 10.8), (15.9, 16.2))
+    _line(p, 11.6, 14.3, 14.9, 14.3)
+
+
 _DRAW = {
     "hamburger": _hamburger, "menu": _hamburger, "home": _home, "book": _book,
     "bookmark": _bookmark, "tag": _tag, "search": _search, "fullscreen": _fullscreen,
     "settings": _settings, "back": _back, "select": _select, "filter": _filter,
     "more": _more, "favorite": _favorite, "done": _done, "fit": _fit,
-    "pages": _pages, "manga": _manga, "sort": _sort,
+    "pages": _pages, "manga": _manga, "sort": _sort, "translate": _translate,
 }
 
 
