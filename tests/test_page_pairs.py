@@ -113,18 +113,6 @@ class PagePairs(unittest.TestCase):
         self.assertEqual((self.w._current_page, bar.value()), (1, bar.maximum()))
         self.assertGreater(bar.maximum(), 0)
 
-    def test_reading_fills_the_screen_and_the_library_does_not(self):
-        self.w._reading_fills_screen = True
-        self.open("full", [(400, 600)] * 3)
-        self.assertTrue(self.w.isFullScreen())
-        self.w._toggle_reading_chrome()
-        base.spin(0.4)
-        self.assertTrue(self.w._page_dim.isVisible())
-        self.w._back_to_library()
-        base.spin(0.8)
-        self.assertFalse(self.w.isFullScreen())
-        self.assertFalse(self.w._page_dim.isVisible())
-
     def test_a_held_key_stops_at_the_end(self):
         self.open("held", [(400, 600)] * 12)
         for _ in range(60):

@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, 
 import icons
 import themes
 from preloader import decode
+import motion
 from smooth_scroll import SmoothWheelScroller
 
 BACK_ZONE, FORWARD_ZONE = 0.18, 0.26    # of the width; a click between them shows the bars
@@ -123,6 +124,7 @@ class ComicViewer(QGraphicsView):
     page_forward = pyqtSignal()
     page_back = pyqtSignal()
     center_clicked = pyqtSignal()
+    right_clicked = pyqtSignal()
     mouse_moved = pyqtSignal(int)  # viewport y — used for fullscreen bar reveal
 
     def __init__(self, parent=None):
@@ -167,9 +169,8 @@ class ComicViewer(QGraphicsView):
         self._press: QPointF | None = None
         self._dragging = False
         self._turns = WheelTurns()
-        self._glide = SmoothWheelScroller(self, notch_share=0.2)
+        self._glide = SmoothWheelScroller(self)
         self.viewport().removeEventFilter(self._glide)      # wheelEvent decides when it may scroll
-        self._scrolled_at = 0.0
         self._zooming = False
         self._zoom_anim = QVariantAnimation(self)
         self._zoom_anim.setDuration(250)
@@ -178,7 +179,7 @@ class ComicViewer(QGraphicsView):
         self._zoom_anim.finished.connect(self._on_zoomed)
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
-        self._idle.setInterval(2000)
+        self._idle.setInterval(motion.POINTER_HIDE_MS)
         self._idle.timeout.connect(lambda: self.viewport().setCursor(Qt.CursorShape.BlankCursor))
 
         self.setMouseTracking(True)
@@ -437,11 +438,14 @@ class ComicViewer(QGraphicsView):
         self.mousePressEvent(event)         # fast clicking turns a page each time
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            self.right_clicked.emit()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self._press is not None:
             press, self._press = self._press, None
             if self._dragging:
                 self._dragging = False
-                self._show_pointer(event.position().x())
+                self._show_pointer()
                 return
             zone = click_zone(press.x(), self.viewport().width(), self._rtl)
             if zone == 0:
@@ -451,9 +455,8 @@ class ComicViewer(QGraphicsView):
             return
         super().mouseReleaseEvent(event)
 
-    def _show_pointer(self, x: float) -> None:
-        side = self._click_nav and click_zone(x, self.viewport().width(), self._rtl)
-        self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if side else Qt.CursorShape.ArrowCursor)
+    def _show_pointer(self) -> None:
+        self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self._idle.start()
 
     def leaveEvent(self, event):
@@ -468,14 +471,13 @@ class ComicViewer(QGraphicsView):
                 self._dragging, self._drag_from = True, self._press
                 self._glide.stop()
                 self._idle.stop()
-                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             if self._dragging:
                 step, self._drag_from = pos - self._drag_from, pos
                 for bar, move in ((self.horizontalScrollBar(), step.x()), (self.verticalScrollBar(), step.y())):
                     bar.setValue(round(bar.value() - move))
                 return
         if self._has_image:
-            self._show_pointer(pos.x())
+            self._show_pointer()
         super().mouseMoveEvent(event)
 
     def turn(self, step: int, at_end: bool = False) -> None:
@@ -483,29 +485,23 @@ class ComicViewer(QGraphicsView):
         (self.page_forward if step > 0 else self.page_back).emit()
 
     def _wheel(self, event) -> None:
-        """Mouse wheel, or a Windows touchpad: scroll the page first, then turn it."""
+        """Mouse wheel, or a Windows touchpad: scrolls the page and stops at its end.
+        Only a page that is shown whole is turned."""
         angle = event.angleDelta()
-        notch = WheelTurns.is_notch(angle)
-        sideways = abs(angle.x()) > abs(angle.y())
-        bar = self.horizontalScrollBar() if sideways else self.verticalScrollBar()
-        delta = angle.x() if sideways else angle.y()
-        room = bar.value() < bar.maximum() if delta < 0 else bar.value() > bar.minimum()
-        now = time.monotonic()
-        if delta and room:
-            self._scrolled_at = now
+        if abs(angle.y()) >= abs(angle.x()) and self.verticalScrollBar().maximum() > 0:
+            self._glide.wheel(angle.y())
             self._turns.hold()
-            if notch:
-                self._glide._glide(delta)
-            else:
-                bar.setValue(round(bar.value() - delta))
             return
-        if notch and now - self._scrolled_at < 0.3:     # the notch that reached the end stops there
+        bar = self.horizontalScrollBar()
+        if abs(angle.x()) > abs(angle.y()) and bar.maximum() > 0:
+            bar.setValue(round(bar.value() - angle.x()))
+            self._turns.hold()
             return
         turn = self._turns.turn(angle)
         if turn:
-            if sideways and self._rtl:
+            if self._rtl and abs(angle.x()) > abs(angle.y()):
                 turn = -turn
-            self.turn(turn, at_end=turn < 0 and not sideways)
+            self.turn(turn)
 
     def wheelEvent(self, event):
         if not self._has_image:
@@ -609,7 +605,6 @@ class SeekBar(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(self._WIDGET_H)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         self._fill = QColor("#c10606")
         self._track, self._mark = QColor(255, 255, 255, 77), QColor("#ffffff")
@@ -766,7 +761,6 @@ class ComicThumbButton(QLabel):
         self._w, self._h = w, h
         self.setFixedSize(w, h)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet("background: #000000;")
         self._has_cover = False
 
@@ -797,7 +791,6 @@ class _FooterJumpButton(QPushButton):
         self.setFlat(True)
         self.setFixedSize(48, 48)
         self.setToolTip(tip)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet("background: transparent; border: none; padding: 0;")
 
     def paintEvent(self, event):
@@ -935,7 +928,6 @@ class _ThumbCell(QLabel):
         self._index = page_index
         self.setFixedSize(_THUMB_W, _THUMB_H)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._selected = False
         self._accent = "#e01b1b"
         self._bg = "rgba(0, 0, 0, 96)"

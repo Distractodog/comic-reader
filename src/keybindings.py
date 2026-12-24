@@ -26,8 +26,8 @@ def _qt_value(value) -> int:
 
 # action_id → {label, default primary shortcut, fixed secondary shortcuts}
 ACTIONS: dict[str, dict] = {
-    "next_page":        {"label": "Next Page",            "default": "Right",   "extras": ["Space", "PgDown"]},
-    "prev_page":        {"label": "Previous Page",         "default": "Left",    "extras": ["Backspace", "PgUp"]},
+    "next_page":        {"label": "Next Page",            "default": "Right",   "extras": ["Space"]},
+    "prev_page":        {"label": "Previous Page",         "default": "Left",    "extras": []},
     "first_page":       {"label": "First Page",            "default": "Home",    "extras": []},
     "last_page":        {"label": "Last Page",             "default": "End",     "extras": []},
     "fit_page":         {"label": "Fit Page",              "default": "1",       "extras": []},

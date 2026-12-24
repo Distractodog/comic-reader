@@ -56,25 +56,32 @@ class PageInput(unittest.TestCase):
             time.sleep(0.3)
         self.assertEqual(self.turns, [1, 1])
 
-    def test_a_tall_page_scrolls_before_it_turns(self):
+    def test_a_notch_moves_a_fifth_of_the_page_and_stops_dead_at_the_end(self):
         self.v.set_fit_mode(FitMode.FIT_WIDTH)
         self.page()
         bar = self.v.verticalScrollBar()
         self.assertEqual((bar.value(), bar.maximum()), (0, 600))
         self.wheel(-120)
-        base.spin(0.4)
-        self.assertGreater(bar.value(), 0)
-        self.assertEqual(self.turns, [])
-        bar.setValue(bar.maximum())
+        base.spin(0.35)
+        self.assertEqual(bar.value(), 120)
+        self.wheel(-120)                # notches add up while the page still moves
         self.wheel(-120)
-        self.assertEqual(self.turns, [1])
+        base.spin(0.35)
+        self.assertEqual(bar.value(), 360)
+        self.wheel(15)                  # an eighth of a notch, from a touchpad
+        base.spin(0.35)
+        self.assertEqual(bar.value(), 345)
+        for _ in range(5):
+            self.wheel(-120)
+        base.spin(0.35)
+        self.assertEqual((bar.value(), self.turns), (600, []))
 
     def test_going_back_shows_the_end_of_a_tall_page(self):
         self.v.set_fit_mode(FitMode.FIT_WIDTH)
         self.v.page_back.connect(self.page)
-        self.wheel(120)
+        self.v.turn(-1, at_end=True)
         bar = self.v.verticalScrollBar()
-        self.assertEqual(bar.value(), bar.maximum())
+        self.assertEqual((bar.value(), bar.maximum()), (600, 600))
 
     def test_zoom_starts_from_what_is_shown_and_keeps_its_place(self):
         v, before = self.v, self.v._shown_scale()
@@ -121,14 +128,14 @@ class PageInput(unittest.TestCase):
 
     def test_a_click_shows_the_rest_of_a_tall_page_first(self):
         self.v.set_fit_mode(FitMode.FIT_WIDTH)
-        self.page()                         # 600 hidden: two steps of 300
+        self.page()                         # 600 hidden: three steps of 200
         seen = []
-        for _ in range(3):
+        for _ in range(4):
             self.mouse(QEvent.Type.MouseButtonPress, 300)
             self.mouse(QEvent.Type.MouseButtonRelease, 300)
             base.spin(0.6)
             seen.append((self.v.verticalScrollBar().value(), len(self.turns)))
-        self.assertEqual(seen, [(300, 0), (600, 0), (600, 1)])
+        self.assertEqual(seen, [(200, 0), (400, 0), (600, 0), (600, 1)])
 
     def test_fast_clicks_each_turn_a_page(self):
         for _ in range(2):              # Windows calls every second press a double click

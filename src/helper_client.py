@@ -93,7 +93,8 @@ class Helper(QObject):
 
     def look(self) -> None:
         """Ask how it is doing. This also keeps it awake while Dokusha is open."""
-        self.call("/state", None, self._seen, lambda _: None)
+        if not self._closed:
+            self.call("/state", None, self._seen, lambda _: None)
 
     def _seen(self, state: dict) -> None:
         self.state = state

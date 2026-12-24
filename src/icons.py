@@ -201,12 +201,43 @@ def _translate(p):
     _line(p, 11.6, 14.3, 14.9, 14.3)
 
 
+def _select_all(p):
+    p.drawRect(QRectF(1.5, 1.5, 17, 17))
+    _poly(p, (5, 10.2), (8.4, 13.6), (15, 6.6))
+
+
+def _select_none(p):
+    p.drawRect(QRectF(1.5, 1.5, 17, 17))
+    _line(p, 5.5, 10, 14.5, 10)
+
+
+def _sliders(p):
+    """Three sliders, each with its knob at another height."""
+    for x, y in ((4, 13), (10, 6), (16, 11)):
+        _line(p, x, 1.5, x, y - 2)
+        _line(p, x, y + 2, x, 18.5)
+        _line(p, x - 2.2, y, x + 2.2, y)
+
+
+def _image(p):
+    p.drawRect(QRectF(1, 3, 18, 14))
+    _poly(p, (1, 14), (6.5, 8.5), (11, 13), (13.5, 10.5), (19, 15.5))
+    p.drawEllipse(QPointF(14, 7), 1.2, 1.2)
+
+
+def _close(p):
+    _line(p, 4, 4, 16, 16)
+    _line(p, 16, 4, 4, 16)
+
+
 _DRAW = {
     "hamburger": _hamburger, "menu": _hamburger, "home": _home, "book": _book,
     "bookmark": _bookmark, "tag": _tag, "search": _search, "fullscreen": _fullscreen,
     "settings": _settings, "back": _back, "select": _select, "filter": _filter,
     "more": _more, "favorite": _favorite, "done": _done, "fit": _fit,
     "fit_width": _fit_width, "fit_height": _fit_height, "page": _page, "window": _window,
+    "select_all": _select_all, "select_none": _select_none, "sliders": _sliders, "image": _image,
+    "close": _close,
     "next": _next, "previous": _previous,
     "pages": _pages, "manga": _manga, "sort": _sort, "translate": _translate, "ask": _ask, "organize": _organize,
 }

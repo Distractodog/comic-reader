@@ -45,7 +45,7 @@ _DEFAULTS = {
     DEFAULT_ZOOM: 1.0,
     DEFAULT_RTL: False,
     CLICK_NAV: True,
-    PAGE_ANIM: True,
+    PAGE_ANIM: False,
     PRELOAD: 5,
     WEBTOON_WIDTH: 100,
     EBOOK_FONT_PT: 19,

@@ -250,7 +250,6 @@ class _ReaderTool(QPushButton):
         self._on = False
         self.setToolTip(tip or text)
         self.setFixedHeight(_ReaderBar.HEIGHT)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet("background: transparent; border: none;")
         self._fit()
 
@@ -280,10 +279,10 @@ class _ReaderTool(QPushButton):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        if self._on:
-            p.fillRect(self.rect(), QColor(themes.active()["accent_dark"]))
-        if self.underMouse():
-            p.fillRect(self.rect(), QColor(128, 128, 128, 70))
+        over = self.underMouse()
+        ground = "#0078d4" if self._on else "#666666" if over and self.isDown() else "#333333" if over else ""
+        if ground:
+            p.fillRect(self.rect(), QColor(ground))
         icons.draw(p, self._kind, 12 + self._icon_w() / 2, self.height() / 2, "#ffffff", 22.5)
         if self._show_words:
             p.setPen(QColor("#ffffff"))
@@ -304,10 +303,6 @@ class _PageDim(QWidget):
         self._level = 0.0
         self._title = ""
         self._cover = QPixmap()
-        self._anim = QVariantAnimation(self)
-        self._anim.setDuration(260)
-        self._anim.valueChanged.connect(self._set)
-        self._anim.finished.connect(lambda: self.setVisible(self._level > 0))
         parent.installEventFilter(self)
 
     def set_comic(self, title: str, cover_path: str | None) -> None:
@@ -318,23 +313,15 @@ class _PageDim(QWidget):
         self._cover = cover
         self.update()
 
-    def show_dim(self, on: bool, animated: bool) -> None:
-        self._anim.stop()
-        goal = 0.75 if on else 0.0
-        if on:
+    def set_level(self, level: float) -> None:
+        """0 leaves the page as it is, 1 is as dark as it gets while the bars are up."""
+        if level > 0 and self.isHidden():
             self.setGeometry(self.parentWidget().rect())
             self.show()
             self.raise_()
-        if animated:
-            self._anim.setStartValue(self._level)
-            self._anim.setEndValue(goal)
-            self._anim.start()
-        else:
-            self._set(goal)
-
-    def _set(self, level) -> None:
-        self._level = float(level)
-        self.setVisible(self._level > 0 or self._anim.state() == QVariantAnimation.State.Running)
+        elif level <= 0:
+            self.hide()
+        self._level = 0.75 * level
         self.update()
 
     def eventFilter(self, obj, event):
@@ -586,6 +573,7 @@ class _HideSidebarDialog(QDialog):
 from archive_handler import ComicReader, open_comic
 import bookshelf as bookshelf_mod
 import icons
+import motion
 import prefs
 from bookshelf import BookshelfView
 from dedupe_scanner import DuplicateScanner
@@ -737,8 +725,6 @@ class _Sidebar(QWidget):
 
         # Smoothly slide the panel open/closed instead of snapping.
         self._panel_anim = QVariantAnimation(self)
-        self._panel_anim.setDuration(150)
-        self._panel_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._panel_anim.valueChanged.connect(self._on_panel_anim)
 
         # The sidebar spans the full expanded width, but a mask clips it to just
@@ -847,7 +833,6 @@ class _Sidebar(QWidget):
         btn = _RailButton(icon, label, kind=kind)
         btn.setToolTip(label)
         btn.setFixedHeight(self.CELL)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         return btn
 
     def _refresh_text(self) -> None:
@@ -868,7 +853,7 @@ class _Sidebar(QWidget):
         self.setMask(mask)
 
     def _on_panel_anim(self, value) -> None:
-        self._panel_w = int(value)
+        self._panel_w = round(value)
         self._relayout()
 
     def _animate_panel_to(self, target: int) -> None:
@@ -876,9 +861,12 @@ class _Sidebar(QWidget):
         if self._panel_w == target:
             self._relayout()
             return
-        self._panel_anim.setDuration(95 if target == self.COLLAPSED_W else 150)
-        self._panel_anim.setStartValue(self._panel_w)
-        self._panel_anim.setEndValue(target)
+        closing = target == self.COLLAPSED_W
+        self._panel_anim.setDuration(motion.RAIL_CLOSE_MS if closing else motion.RAIL_OPEN_MS)
+        self._panel_anim.setEasingCurve(
+            QEasingCurve(QEasingCurve.Type.OutExpo) if closing else motion.settle())
+        self._panel_anim.setStartValue(float(self._panel_w))
+        self._panel_anim.setEndValue(float(target))
         self._panel_anim.start()
 
     def resizeEvent(self, event):
@@ -1017,18 +1005,19 @@ class _Sidebar(QWidget):
         current = "search" if self._search_active else self._active
         for btn in self._all_buttons:
             on = btn is self._btn_hamburger or active_map.get(id(btn)) == current
-            bg = "transparent"
             if btn is self._btn_hamburger:
-                bg = c["accent"]
+                rest, over, down = c["accent"], c["hamburger_hover"], c["hamburger_pressed"]
             elif on:
-                bg = c["accent_dark"]
+                rest, over, down = c["accent_dark"], c["rail_on_hover"], c["rail_on_pressed"]
+            else:
+                rest, over, down = "transparent", c["rail_hover"], c["rail_pressed"]
             btn.setFont(themes.ui_font(14))
             btn.set_fg("#ffffff" if on else c["text"])
             # Background/hover/active only — the icon is painted by _RailButton.
-            over = bg if on else "rgba(128,128,128,0.3)"
             btn.setStyleSheet(
-                f"QPushButton {{ border: none; background: {bg}; border-radius: 0; margin: 0; }}"
+                f"QPushButton {{ border: none; background: {rest}; border-radius: 0; margin: 0; }}"
                 f"QPushButton:hover {{ background: {over}; }}"
+                f"QPushButton:hover:pressed {{ background: {down}; }}"
             )
         self._search_input.setStyleSheet(
             f"QLineEdit {{ margin: 6px 8px; padding: 6px 8px; border: 1px solid {c['border']};"
@@ -1097,8 +1086,6 @@ class MainWindow(QMainWindow):
 
         # Reading-mode state (spread is session-only; webtoon + manga persist per-comic)
         self._spread_mode: bool = True
-        self._reading_fills_screen = sys.platform == "win32"
-        self._filled_for_reading = False
         self._shown = 1             # how many pages are on screen
         self._before: int | None = None
         self._key_at = self._stepped_at = 0.0
@@ -1169,36 +1156,8 @@ class MainWindow(QMainWindow):
         self._reader_footer = ReaderFooter()
         self._reader_footer.setVisible(False)
         self._seek_bar = self._reader_footer.seek_bar  # inner bar; existing calls reuse it
-        self._reader_footer_opacity = QGraphicsOpacityEffect(self._reader_footer)
-        self._reader_footer.setGraphicsEffect(self._reader_footer_opacity)
-        self._reader_footer_opacity.setOpacity(1.0)
-        self._reader_footer_height_anim = QPropertyAnimation(
-            self._reader_footer, b"maximumHeight", self
-        )
-        self._reader_footer_height_anim.setDuration(260)
-        self._reader_footer_height_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._reader_footer_opacity_anim = QPropertyAnimation(
-            self._reader_footer_opacity, b"opacity", self
-        )
-        self._reader_footer_opacity_anim.setDuration(260)
-        self._reader_footer_opacity_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._reader_footer_opacity_anim.valueChanged.connect(
-            lambda value: self._set_footer_thumb_opacity(float(value))
-        )
-        self._reader_footer_anim = QParallelAnimationGroup(self)
-        self._reader_footer_anim.addAnimation(self._reader_footer_height_anim)
-        self._reader_footer_anim.addAnimation(self._reader_footer_opacity_anim)
-        self._reader_footer_anim.finished.connect(
-            self._on_reader_footer_anim_finished
-        )
-        self._reader_footer_should_hide = False
-        self._reader_footer_target_visible = False
-
         self._thumb_strip = ThumbnailStrip()
         self._thumb_strip.setVisible(False)
-        self._thumb_strip_opacity = QGraphicsOpacityEffect(self._thumb_strip)
-        self._thumb_strip.setGraphicsEffect(self._thumb_strip_opacity)
-        self._thumb_strip_opacity.setOpacity(1.0)
 
         self._reader_bar = _ReaderBar()
         self._reader_bar.bookmark_requested.connect(self._show_bookmark_menu)
@@ -1207,22 +1166,12 @@ class MainWindow(QMainWindow):
         self._reader_bar.manga_requested.connect(self._toggle_manga)
         self._reader_bar.translate_requested.connect(self._translate_current)
         self._reader_bar.favorite_requested.connect(self._toggle_favorite)
-        self._reader_bar_opacity = QGraphicsOpacityEffect(self._reader_bar)
-        self._reader_bar.setGraphicsEffect(self._reader_bar_opacity)
-        self._reader_bar_opacity.setOpacity(1.0)
-
-        self._reader_bar_height_anim = QPropertyAnimation(self._reader_bar, b"maximumHeight", self)
-        self._reader_bar_height_anim.setDuration(260)
-        self._reader_bar_height_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._reader_bar_opacity_anim = QPropertyAnimation(self._reader_bar_opacity, b"opacity", self)
-        self._reader_bar_opacity_anim.setDuration(260)
-        self._reader_bar_opacity_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._reader_bar_anim = QParallelAnimationGroup(self)
-        self._reader_bar_anim.addAnimation(self._reader_bar_height_anim)
-        self._reader_bar_anim.addAnimation(self._reader_bar_opacity_anim)
-        self._reader_bar_anim.finished.connect(self._on_reader_bar_anim_finished)
-        self._reader_bar_should_hide = False
-        self._reader_bar_target_visible = False
+        self._bars_on = False
+        self._bars = (0.0, 0.0, 0.0)        # page dimmed, rail visible, bars slid in; 0 to 1
+        self._bars_from = self._bars
+        self._bars_anim = QVariantAnimation(self)
+        self._bars_anim.valueChanged.connect(self._on_bars_frame)
+        self._bars_anim.finished.connect(self._on_bars_done)
         self._chrome_hidden = False
         self._window_fullscreen = False
         self._is_favorite = False
@@ -1296,10 +1245,6 @@ class MainWindow(QMainWindow):
         self._rail_opacity = QGraphicsOpacityEffect(self._sidebar)
         self._sidebar.setGraphicsEffect(self._rail_opacity)
         self._rail_opacity.setEnabled(False)
-        self._rail_anim = QPropertyAnimation(self._rail_opacity, b"opacity", self)
-        self._rail_anim.setDuration(260)
-        self._rail_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._rail_anim.finished.connect(self._on_rail_anim_finished)
 
         # Prev/next comic covers float over the top edge of the reader footer.
         # They're children of `content` (not the footer) so they aren't clipped
@@ -1310,12 +1255,6 @@ class MainWindow(QMainWindow):
         self._next_thumb_ov.clicked.connect(self._open_next_comic)
         self._prev_thumb_ov.hide()
         self._next_thumb_ov.hide()
-        self._prev_thumb_opacity = QGraphicsOpacityEffect(self._prev_thumb_ov)
-        self._next_thumb_opacity = QGraphicsOpacityEffect(self._next_thumb_ov)
-        self._prev_thumb_ov.setGraphicsEffect(self._prev_thumb_opacity)
-        self._next_thumb_ov.setGraphicsEffect(self._next_thumb_opacity)
-        self._prev_thumb_opacity.setOpacity(1.0)
-        self._next_thumb_opacity.setOpacity(1.0)
         # Reposition/redisplay the thumbs whenever the footer shows, hides, or moves.
         self._reader_footer.installEventFilter(self)
         content.installEventFilter(self)
@@ -1348,6 +1287,8 @@ class MainWindow(QMainWindow):
         self.viewer.page_forward.connect(self.next_page)
         self.viewer.page_back.connect(self.prev_page)
         self.viewer.center_clicked.connect(self._toggle_reading_chrome)
+        self.viewer.right_clicked.connect(self._show_reading_chrome)
+        self._webtoon_viewer.right_clicked.connect(self._show_reading_chrome)
         self._seek_bar.seeked.connect(self._on_seek_bar)
         self._seek_bar.preview.connect(self._on_seek_preview)
         self._reader_footer.prev_comic_clicked.connect(self._open_prev_comic)
@@ -1477,8 +1418,9 @@ class MainWindow(QMainWindow):
         x = _Sidebar.COLLAPSED_W        # the rail lies over the left of the page
         w = content.width() - x
         h = content.height()
-        self._reader_bar.setGeometry(x, 0, w, _ReaderBar.HEIGHT)
-        self._reader_footer.setGeometry(x, h - ReaderFooter.HEIGHT, w, ReaderFooter.HEIGHT)
+        slid = self._bars[2]
+        self._reader_bar.setGeometry(x, round((slid - 1) * _ReaderBar.HEIGHT), w, _ReaderBar.HEIGHT)
+        self._reader_footer.setGeometry(x, h - round(slid * ReaderFooter.HEIGHT), w, ReaderFooter.HEIGHT)
         strip_h = max(
             self._thumb_strip.minimumHeight(),
             self._thumb_strip.height(),
@@ -1505,9 +1447,8 @@ class MainWindow(QMainWindow):
             self._thumb_strip_enabled
             and self._reader is not None
             and not self._ebook_mode
-            and self._reader_footer_target_visible
+            and self._bars_on
             and self._reader_footer.isVisible()
-            and not self._reader_footer_should_hide
         )
         self._thumb_strip.setVisible(visible)
         if visible:
@@ -1525,21 +1466,14 @@ class MainWindow(QMainWindow):
             return
         footer = self._reader_footer
         margin = 8
-        y = self._content.height() - margin - ReaderFooter.THUMB_H
+        way = margin + ReaderFooter.THUMB_H
+        y = self._content.height() - round(self._bars[2] * way)
         right_x = self._content.width() - margin - ReaderFooter.THUMB_W
         for thumb, x in ((prev_ov, _Sidebar.COLLAPSED_W + margin), (self._next_thumb_ov, right_x)):
             thumb.move(x, y)
             thumb.setVisible(footer.isVisible() and thumb.has_cover())
             if thumb.isVisible():
                 thumb.raise_()
-
-    def _set_footer_thumb_opacity(self, opacity: float) -> None:
-        if getattr(self, "_prev_thumb_opacity", None) is None:
-            return
-        self._prev_thumb_opacity.setOpacity(opacity)
-        self._next_thumb_opacity.setOpacity(opacity)
-        if getattr(self, "_thumb_strip_opacity", None) is not None:
-            self._thumb_strip_opacity.setOpacity(opacity)
 
     def _set_gutter(self, on: bool) -> None:
         """Reserve (or release) the left gutter the floating sidebar sits in.
@@ -1566,36 +1500,8 @@ class MainWindow(QMainWindow):
                 return              # back to where the comic was opened
         action()
 
-    def _show_rail(self, on: bool, animated: bool) -> None:
-        """Show or hide the icon rail over the page being read."""
-        self._rail_anim.stop()
-        if on:
-            self._sidebar.set_active("")
-            if self._sidebar.isHidden():
-                self._rail_opacity.setOpacity(0.0)
-            self._sidebar.show()
-            self._position_sidebar_overlay()
-        elif self._sidebar.isHidden():
-            return
-        else:
-            self._sidebar.collapse()
-        if animated:
-            self._rail_opacity.setEnabled(True)
-            self._rail_anim.setStartValue(self._rail_opacity.opacity())
-            self._rail_anim.setEndValue(1.0 if on else 0.0)
-            self._rail_anim.start()
-        else:
-            self._rail_opacity.setOpacity(1.0 if on else 0.0)
-            self._on_rail_anim_finished()
-
-    def _on_rail_anim_finished(self) -> None:
-        shown = self._rail_opacity.opacity() > 0.5
-        self._rail_opacity.setEnabled(not shown)    # drawing through it costs time
-        self._sidebar.setVisible(shown)
-
     def _show_sidebar(self) -> None:
-        self._rail_anim.stop()
-        self._rail_opacity.setOpacity(1.0)
+        self._bars_anim.stop()
         self._rail_opacity.setEnabled(False)
         self._set_gutter(True)
         self._sidebar.show()
@@ -1632,7 +1538,10 @@ class MainWindow(QMainWindow):
             return False
         if event.type() == QEvent.Type.KeyPress and self._is_reading_view():
             focus = QApplication.focusWidget()
-            if focus is not None and self.isAncestorOf(focus):
+            if focus is not None and self.isAncestorOf(focus) and self._settings_view.isHidden():
+                if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and not self._ebook_mode:
+                    self._step(1 if event.key() == Qt.Key.Key_Down else -1)
+                    return True
                 if (
                     event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                     and event.modifiers() == Qt.KeyboardModifier.NoModifier
@@ -1762,6 +1671,12 @@ class MainWindow(QMainWindow):
         prev_page.setShortcuts(_shortcuts("prev_page"))
         prev_page.triggered.connect(lambda: self._step(-1))
         nav_menu.addAction(prev_page)
+
+        for text, key, way in (("Page Down", "PgDown", 1), ("Page Up", "PgUp", -1)):
+            whole = QAction(text, self)
+            whole.setShortcut(key)
+            whole.triggered.connect(lambda _=False, d=way: self._whole_page(d))
+            nav_menu.addAction(whole)
 
         first = QAction("&First Page", self)
         first.setShortcuts(_shortcuts("first_page"))
@@ -1896,12 +1811,8 @@ class MainWindow(QMainWindow):
         self._current_comic_id = None
         if self._stack.currentIndex() != 0:
             self._chrome_hidden = False
-            self._hide_reader_bar(animated=False)
-            self._reader_footer.setVisible(False)
-            self._thumb_strip.setVisible(False)
-            self._page_dim.show_dim(False, animated=False)
+            self._move_bars(False, animated=False)
             self._stack.setCurrentIndex(0)
-            self._leave_reading()
             self._show_sidebar()
             self.setWindowTitle(APP_DISPLAY_NAME)
 
@@ -1925,13 +1836,9 @@ class MainWindow(QMainWindow):
 
         def do_switch():
             self._chrome_hidden = False
-            self._hide_reader_bar(animated=False)
-            self._reader_footer.setVisible(False)
-            self._thumb_strip.setVisible(False)
-            self._page_dim.show_dim(False, animated=False)
+            self._move_bars(False, animated=False)
             self._bookshelf.refresh()
             self._stack.setCurrentIndex(0)
-            self._leave_reading()
             self._show_sidebar()
         self._fade_switch(do_switch)
         self.setWindowTitle(APP_DISPLAY_NAME)
@@ -2306,18 +2213,18 @@ class MainWindow(QMainWindow):
         if self._settings_view.isVisible():
             self._close_settings()
             return
-        # In the reader, Escape reveals the chrome (top bar + progress bar)
-        # rather than leaving fullscreen. Only once the chrome is already
-        # showing does another Escape return to the library. Fullscreen is
-        # left untouched here.
         if self._is_reading_view():
-            if self._chrome_hidden:
-                self._show_reading_chrome()
-            else:
+            if self._ebook_mode and not self._chrome_hidden:
                 self._back_to_library()
-            return
-        if self.isFullScreen():
-            self._exit_window_fullscreen()
+            else:
+                self._toggle_reading_chrome()
+        elif self._sidebar.is_open():
+            self._sidebar.collapse()
+        elif self.isFullScreen():       # with the whole screen in use the rail may go too
+            if self._sidebar.isHidden():
+                self._show_sidebar()
+            else:
+                self._hide_sidebar()
 
     def _on_folder_level_changed(self, in_folder: bool):
         # Keep the sidebar highlight in sync with the active view.
@@ -2624,7 +2531,6 @@ class MainWindow(QMainWindow):
         # right away so the reader keeps preparing (webtoon pages decode, the
         # preloader warms neighbors) while the loading screen is still up.
         self._stack.setCurrentIndex(target_index)
-        self._enter_reading()
         self._hide_sidebar()
         self._chrome_hidden = True
         self._apply_reading_chrome()
@@ -2715,7 +2621,6 @@ class MainWindow(QMainWindow):
 
         def do_switch():
             self._stack.setCurrentIndex(3)
-            self._enter_reading()
             self._hide_sidebar()
             self._chrome_hidden = False
             self._apply_reading_chrome()
@@ -2843,8 +2748,7 @@ class MainWindow(QMainWindow):
         if held and direction > 0 and self._is_at_last_page():
             return
         if self._webtoon_mode:
-            if direction > 0 and not self._advance_to_next_comic():
-                self._open_neighbor_comic(forward=True)
+            self._show_reading_chrome()
             return
         if self._ebook_mode:
             self.next_page() if direction > 0 else self.prev_page()
@@ -2865,8 +2769,7 @@ class MainWindow(QMainWindow):
         if self._spread_mode:
             if self._current_page + self._shown >= page_count:
                 self._save_progress()
-                if not self._advance_to_next_comic():
-                    self._open_neighbor_comic(forward=True)
+                self._show_reading_chrome()     # with the next comic at its end
                 return
             self._current_page += self._shown
             self._show_current_page(direction=1)
@@ -2880,8 +2783,7 @@ class MainWindow(QMainWindow):
             self._advance_preloader()
             self._save_progress()
         else:
-            if not self._advance_to_next_comic():
-                self._open_neighbor_comic(forward=True)
+            self._show_reading_chrome()
 
     def _advance_to_next_comic(self) -> bool:
         """Open the next series issue if one exists."""
@@ -2913,6 +2815,15 @@ class MainWindow(QMainWindow):
             self._show_current_page(direction=-1)
             self._advance_preloader()
             self._save_progress()
+        else:
+            self._show_reading_chrome()
+
+    def _whole_page(self, direction: int) -> None:
+        """Page Down shows the next page from its top, Page Up the one before at its end."""
+        if self._ebook_mode or self._webtoon_mode:
+            self._step(direction)
+        elif self._reader:
+            self.viewer.turn(direction, at_end=direction < 0)
 
     def first_page(self):
         if self._ebook_mode:
@@ -3150,25 +3061,69 @@ class MainWindow(QMainWindow):
         if not self._is_reading_view():
             return
 
-        hidden = self._chrome_hidden
-        self._page_dim.show_dim(not hidden and not self._ebook_mode, animated)
-        self._show_rail(not hidden, animated)
-        if hidden:
-            self._hide_reader_bar(animated=animated)
-        else:
-            self._show_reader_bar(animated=animated)
-
+        self._move_bars(not self._chrome_hidden, animated)
         if self._ebook_mode:
-            self._ebook_viewer.set_reader_chrome_visible(not hidden)
-            self._hide_reader_footer(animated=False)
-        else:
-            if hidden:
-                self._hide_reader_footer(animated=animated)
-            else:
-                self._show_reader_footer(animated=animated)
+            self._ebook_viewer.set_reader_chrome_visible(not self._chrome_hidden)
         self._sync_thumb_strip_visibility()
         if not self._ebook_mode:
             self._sync_reader_labels()
+
+    def _move_bars(self, on: bool, animated: bool) -> None:
+        """Rail, top bar and bottom bar come and go together, over a darkened page."""
+        self._bars_anim.stop()
+        self._bars_on = on
+        if on:
+            self._sidebar.set_active("")
+            self._sidebar.show()
+            self._position_sidebar_overlay()
+            self._reader_bar.show()
+            self._reader_bar.raise_()
+            self._reader_footer.setVisible(not self._ebook_mode)
+            self._reader_footer.raise_()
+        else:
+            self._sidebar.collapse()
+            self._thumb_strip.hide()
+        if not animated:
+            self._set_bars(*(3 * (float(on),)))
+            self._on_bars_done()
+            return
+        self._bars_from = self._bars
+        length = motion.BAR_IN_DELAY_MS + motion.BAR_IN_MS if on else motion.BAR_DIM_OUT_MS
+        self._bars_anim.setDuration(length)     # the value is the time in ms
+        self._bars_anim.setStartValue(0.0)
+        self._bars_anim.setEndValue(float(length))
+        self._set_bars(*self._bars)
+        self._bars_anim.start()
+
+    def _on_bars_frame(self, ms) -> None:
+        if ms is None:
+            return
+        if self._bars_on:
+            late = min(1.0, max(0.0, (ms - motion.BAR_IN_DELAY_MS) / motion.BAR_IN_MS))
+            parts = (ms / motion.BAR_DIM_IN_MS, ms / motion.BAR_DIM_IN_MS, 1 - (1 - late) ** 3)
+        else:
+            parts = (ms / motion.BAR_DIM_OUT_MS, ms / motion.RAIL_FADE_OUT_MS, ms / motion.BAR_OUT_MS)
+        goal = float(self._bars_on)
+        self._set_bars(*(was + (goal - was) * min(1.0, part) for was, part in zip(self._bars_from, parts)))
+
+    def _set_bars(self, dim: float, rail: float, slid: float) -> None:
+        self._bars = (dim, rail, slid)
+        if not self._ebook_mode:
+            self._page_dim.set_level(dim)
+        if self._is_reading_view():
+            self._rail_opacity.setEnabled(rail < 1)     # drawing through it costs time
+            self._rail_opacity.setOpacity(rail)
+        self._position_reader_overlays()
+
+    def _on_bars_done(self) -> None:
+        if not self._bars_on:
+            for part in (self._reader_bar, self._reader_footer, self._thumb_strip, self._page_dim):
+                part.hide()
+            if self._is_reading_view():
+                self._sidebar.hide()
+            self._rail_opacity.setEnabled(False)
+        self._sync_thumb_strip_visibility()
+        self._position_footer_thumbs()
 
     def _toggle_reading_chrome(self) -> None:
         """Hide/show reader bars only — window size and mode stay the same."""
@@ -3194,9 +3149,7 @@ class MainWindow(QMainWindow):
         if self._settings_view.isVisible():
             return
         self._chrome_hidden = False
-        self._hide_reader_bar(animated=False)
-        self._reader_footer.setVisible(False)
-        self._thumb_strip.setVisible(False)
+        self._move_bars(False, animated=False)
         self._settings_view.reset()
         self._settings_view.set_background_image(
             self._bookshelf.random_background_image()
@@ -3205,8 +3158,8 @@ class MainWindow(QMainWindow):
         self._position_settings_overlay()
         self._settings_view.show()
         if self._is_reading_view():
-            self._show_rail(True, animated=False)
-            self._sidebar.set_active("settings")
+            self._sidebar.show()
+            self._position_sidebar_overlay()
 
     def _close_settings(self) -> None:
         """Hide the settings overlay and return to whatever is behind it."""
@@ -3408,19 +3361,6 @@ class MainWindow(QMainWindow):
         # Windows adds the program's name behind it by itself.
         self.setWindowTitle(title if sys.platform == "win32" else f"{APP_DISPLAY_NAME} — {title}")
 
-    def _enter_reading(self) -> None:
-        """On Windows reading fills the screen, unless a window was chosen (F11)."""
-        if (self._reading_fills_screen and not self.isFullScreen()
-                and not self._settings.value("read_in_window", False, type=bool)):
-            self._filled_for_reading = True
-            self.setWindowState(self.windowState() | Qt.WindowState.WindowFullScreen)
-            self._window_fullscreen = True
-
-    def _leave_reading(self) -> None:
-        if self._filled_for_reading:
-            self._filled_for_reading = False
-            self._exit_window_fullscreen()
-
     def _exit_window_fullscreen(self) -> None:
         if not self.isFullScreen():
             return
@@ -3428,21 +3368,12 @@ class MainWindow(QMainWindow):
         # window does not pass through its small size.
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowFullScreen)
         self._window_fullscreen = False
-        if self._is_reading_view():
-            self._chrome_hidden = False
-            self._apply_reading_chrome()
 
     def _toggle_window_fullscreen(self) -> None:
         """F11: true OS fullscreen — hides the Windows taskbar and title bar."""
-        if self._is_reading_view():
-            self._settings.setValue("read_in_window", self.isFullScreen())
-            self._filled_for_reading = not self.isFullScreen()
         if self.isFullScreen():
             self._exit_window_fullscreen()
             return
-        if self._is_reading_view():
-            self._chrome_hidden = True
-            self._apply_reading_chrome()
         self.setWindowState(self.windowState() | Qt.WindowState.WindowFullScreen)
         self._window_fullscreen = True
 
@@ -3450,120 +3381,7 @@ class MainWindow(QMainWindow):
         if not self._chrome_hidden:
             return
         self._chrome_hidden = False
-        self._apply_reading_chrome()
-
-    def _show_reader_bar(self, animated: bool):
-        if self._reader_bar_target_visible and self._reader_bar.isVisible():
-            return
-        self._reader_bar_target_visible = True
-        self._reader_bar_should_hide = False
-        self._reader_bar_anim.stop()
-        self._reader_bar.show()
-        self._reader_bar.raise_()
-        self._position_reader_overlays()
-        if not animated:
-            self._reader_bar.setMinimumHeight(_ReaderBar.HEIGHT)
-            self._reader_bar.setMaximumHeight(_ReaderBar.HEIGHT)
-            self._reader_bar_opacity.setOpacity(1.0)
-            return
-        self._reader_bar.setMinimumHeight(_ReaderBar.HEIGHT)
-        self._reader_bar.setMaximumHeight(_ReaderBar.HEIGHT)
-        self._animate_reader_bar(_ReaderBar.HEIGHT, 1.0)
-
-    def _hide_reader_bar(self, animated: bool):
-        if not self._reader_bar_target_visible and not self._reader_bar.isVisible():
-            return
-        self._reader_bar_target_visible = False
-        self._reader_bar_should_hide = True
-        self._reader_bar_anim.stop()
-        if not animated:
-            self._reader_bar.setMinimumHeight(0)
-            self._reader_bar.setMaximumHeight(0)
-            self._reader_bar_opacity.setOpacity(0.0)
-            self._reader_bar.hide()
-            return
-        self._reader_bar.setMinimumHeight(_ReaderBar.HEIGHT)
-        self._reader_bar.setMaximumHeight(_ReaderBar.HEIGHT)
-        self._animate_reader_bar(0, 0.0)
-
-    def _animate_reader_bar(self, height: int, opacity: float):
-        self._reader_bar_height_anim.setStartValue(_ReaderBar.HEIGHT)
-        self._reader_bar_height_anim.setEndValue(_ReaderBar.HEIGHT)
-        self._reader_bar_opacity_anim.setStartValue(self._reader_bar_opacity.opacity())
-        self._reader_bar_opacity_anim.setEndValue(opacity)
-        self._reader_bar_anim.start()
-
-    def _on_reader_bar_anim_finished(self):
-        if self._reader_bar_should_hide:
-            self._reader_bar.setMinimumHeight(0)
-            self._reader_bar.hide()
-        else:
-            self._reader_bar.setMinimumHeight(_ReaderBar.HEIGHT)
-            self._reader_bar.setMaximumHeight(_ReaderBar.HEIGHT)
-
-    def _show_reader_footer(self, animated: bool):
-        if self._reader_footer_target_visible and self._reader_footer.isVisible():
-            return
-        self._reader_footer_target_visible = True
-        self._reader_footer_should_hide = False
-        self._reader_footer_anim.stop()
-        self._reader_footer.show()
-        self._reader_footer.raise_()
-        self._position_reader_overlays()
-        self._sync_thumb_strip_visibility()
-        if not animated:
-            self._reader_footer.setMinimumHeight(ReaderFooter.HEIGHT)
-            self._reader_footer.setMaximumHeight(ReaderFooter.HEIGHT)
-            self._reader_footer_opacity.setOpacity(1.0)
-            self._set_footer_thumb_opacity(1.0)
-            return
-        self._reader_footer.setMinimumHeight(ReaderFooter.HEIGHT)
-        self._reader_footer.setMaximumHeight(ReaderFooter.HEIGHT)
-        self._animate_reader_footer(ReaderFooter.HEIGHT, 1.0)
-
-    def _hide_reader_footer(self, animated: bool):
-        if (
-            not self._reader_footer_target_visible
-            and not self._reader_footer.isVisible()
-        ):
-            return
-        self._reader_footer_target_visible = False
-        self._reader_footer_should_hide = True
-        self._reader_footer_anim.stop()
-        self._sync_thumb_strip_visibility()
-        if not animated:
-            self._reader_footer.setMinimumHeight(0)
-            self._reader_footer.setMaximumHeight(0)
-            self._reader_footer_opacity.setOpacity(0.0)
-            self._set_footer_thumb_opacity(0.0)
-            self._reader_footer.hide()
-            self._position_footer_thumbs()
-            return
-        self._reader_footer.setMinimumHeight(ReaderFooter.HEIGHT)
-        self._reader_footer.setMaximumHeight(ReaderFooter.HEIGHT)
-        self._animate_reader_footer(0, 0.0)
-
-    def _animate_reader_footer(self, height: int, opacity: float):
-        self._reader_footer_height_anim.setStartValue(ReaderFooter.HEIGHT)
-        self._reader_footer_height_anim.setEndValue(ReaderFooter.HEIGHT)
-        self._reader_footer_opacity_anim.setStartValue(
-            self._reader_footer_opacity.opacity()
-        )
-        self._reader_footer_opacity_anim.setEndValue(opacity)
-        self._reader_footer_anim.start()
-
-    def _on_reader_footer_anim_finished(self):
-        if self._reader_footer_should_hide:
-            self._reader_footer.setMinimumHeight(0)
-            self._reader_footer.hide()
-            self._sync_thumb_strip_visibility()
-            self._position_footer_thumbs()
-        else:
-            self._reader_footer.setMinimumHeight(ReaderFooter.HEIGHT)
-            self._reader_footer.setMaximumHeight(ReaderFooter.HEIGHT)
-            self._set_footer_thumb_opacity(1.0)
-            self._sync_thumb_strip_visibility()
-            self._position_footer_thumbs()
+        self._apply_reading_chrome(animated=True)
 
     def _restore_window_state(self):
         geom = self._settings.value("geometry")

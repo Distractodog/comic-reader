@@ -132,7 +132,7 @@ class App(Base):
         shelf._on_back_clicked()
         self.assertEqual(shelf._active_tags, [])
 
-    def test_covers_load_and_rows_fill_the_window(self):
+    def test_covers_load(self):
         import bookshelf
         self.w._bookshelf.show_tags([])
         self.lib.add_tags_to_comics(self.all, ["All"])
@@ -140,10 +140,6 @@ class App(Base):
         spin(1)
         tiles = self.w._bookshelf._ordered_tiles
         self.assertTrue(all(t._pixmap is not None for t in tiles))
-        cols = self.w._bookshelf._n_cols()
-        used = cols * bookshelf.TILE_W + (cols - 1) * bookshelf.TILE_SPACING
-        room = self.w._bookshelf._scroll.viewport().width() - 2 * bookshelf.GRID_MARGIN
-        self.assertLess(room - used, cols)
 
     def test_dialog_only_saves_changes(self):
         from tags_view import TagDialog

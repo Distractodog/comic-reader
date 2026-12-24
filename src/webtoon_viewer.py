@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import (
+    QEasingCurve,
     QEvent, Qt, QThread, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from preloader import decode
+import motion
 from smooth_scroll import SmoothWheelScroller
 from viewer import click_zone
 
@@ -104,6 +106,7 @@ class WebtoonViewer(QScrollArea):
     page_changed = pyqtSignal(int)  # current page at viewport top
     mouse_moved = pyqtSignal(int)   # viewport y — for fullscreen bar reveal
     start_page_rendered = pyqtSignal()  # the page load_comic targeted is on screen
+    right_clicked = pyqtSignal()
     center_clicked = pyqtSignal()   # center-band click — toggles reader chrome
     scrolled = pyqtSignal()         # any scroll — drives debounced progress save
 
@@ -168,7 +171,7 @@ class WebtoonViewer(QScrollArea):
         self._render_timer.timeout.connect(self._flush_renders)
 
         self.verticalScrollBar().valueChanged.connect(self._on_scroll)
-        self._smooth_wheel = SmoothWheelScroller(self, notch_share=0.2)
+        self._smooth_wheel = SmoothWheelScroller(self)
 
     # ----- Event filter for mouse tracking -----
 
@@ -177,6 +180,8 @@ class WebtoonViewer(QScrollArea):
             etype = event.type()
             if etype == QEvent.Type.MouseMove:
                 self.mouse_moved.emit(int(event.position().y()))
+            elif etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.RightButton:
+                self.right_clicked.emit()
             elif (etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
                     and event.button() == Qt.MouseButton.LeftButton):
                 self._press_pos = event.position()
@@ -286,7 +291,8 @@ class WebtoonViewer(QScrollArea):
 
     def step(self, direction: int) -> bool:
         """Scroll on by most of a screen. False at the end of the strip."""
-        return self._smooth_wheel.glide_by(direction * 0.8 * self.viewport().height(), 450)
+        return self._smooth_wheel.glide_by(
+            direction * 0.8 * self.viewport().height(), motion.KEY_MS, QEasingCurve(QEasingCurve.Type.InOutCubic))
 
     def is_gliding(self) -> bool:
         return self._smooth_wheel.is_gliding()

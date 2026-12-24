@@ -1,39 +1,40 @@
-"""Smooth mouse-wheel scrolling for QScrollArea-based views.
+"""Mouse-wheel scrolling for QScrollArea-based views, tuned like Cover.
 
-A mouse wheel moves a scroll area in hard ~60px jumps per notch. This glides
-to the same destination over a short eased animation instead, and stacks rapid
-notches onto the in-flight target so fast spinning stays fluid.
+One notch moves a fifth of the page. Every turn of the wheel adds to the goal
+and starts the easing again from where the page is now. Small steps, as sent by
+precision touchpads on Windows, move exactly their share of a notch.
 
-Trackpad scrolling (pixel deltas, or fractional angle deltas from Windows
-precision touchpads) is left to the OS, which already scrolls it smoothly with
-its own momentum. Modifier-wheel and horizontal events are passed through too.
+A Mac trackpad sends pixel deltas; those are left to the system, which has its
+own momentum. Wheel with a modifier and sideways scrolling pass through too.
 """
 
 from __future__ import annotations
 
-import math
-
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, Qt, QVariantAnimation
-from PyQt6.QtWidgets import QAbstractScrollArea, QApplication
+from PyQt6.QtWidgets import QAbstractScrollArea
 
-_DURATION_MS = 250
+import motion
+
 _NOTCH = 120  # angleDelta units per physical wheel notch
+
+
+def page_height(widget) -> int:
+    """Height of the window below its title bar."""
+    window = widget.window()
+    return window.height() - getattr(window, "title_bar_height", 0)
 
 
 class SmoothWheelScroller(QObject):
     """Event filter that animates vertical mouse-wheel scrolling on *area*."""
 
-    def __init__(self, area: QAbstractScrollArea, duration_ms: int = _DURATION_MS,
-                 notch_share: float | None = None):
+    def __init__(self, area: QAbstractScrollArea):
         super().__init__(area)
         self._area = area
         self._bar = area.verticalScrollBar()
         self._target: float | None = None
-        self._duration = duration_ms
-        self._notch_share = notch_share     # of the height, for one notch
+        self._place = 0.0       # where the page is, with fractions of a pixel
 
         self._anim = QVariantAnimation(self)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._apply)
         self._anim.finished.connect(self._clear_target)
 
@@ -47,56 +48,58 @@ class SmoothWheelScroller(QObject):
         self._target = None
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.Wheel and self._is_mouse_notch(event):
-            self._glide(event.angleDelta().y())
+        if event.type() == QEvent.Type.Wheel and self._is_wheel(event):
+            self.wheel(event.angleDelta().y())
+            event.accept()
             return True
         return super().eventFilter(obj, event)
 
+    def wheel(self, angle: int) -> None:
+        self.glide_by(-angle / _NOTCH * page_height(self._area) * motion.WHEEL_SHARE)
+
     @staticmethod
-    def _is_mouse_notch(event) -> bool:
+    def _is_wheel(event) -> bool:
         if not event.pixelDelta().isNull():
-            return False  # trackpad — OS already scrolls it smoothly
+            return False  # Mac trackpad: the system already scrolls it smoothly
         if event.modifiers() != Qt.KeyboardModifier.NoModifier:
             return False
         dx, dy = event.angleDelta().x(), event.angleDelta().y()
-        return dy != 0 and abs(dy) >= abs(dx) and dy % _NOTCH == 0
+        return dy != 0 and abs(dy) >= abs(dx)
 
-    def _glide(self, angle_dy: int) -> None:
-        if self._notch_share:
-            step = self._area.viewport().height() * self._notch_share
-        else:
-            step = QApplication.wheelScrollLines() * self._bar.singleStep()
-        self.glide_by(-angle_dy / _NOTCH * step)
-
-    def step(self, direction: int, duration_ms: int = 450) -> bool:
-        """Move on by most of a screen, in equal steps. False when already at the end."""
-        bar, height = self._bar, self._area.viewport().height()
-        length = bar.maximum() - bar.minimum()
+    def step(self, direction: int) -> bool:
+        """A key press: a third of the hidden part. False when already at the end."""
+        length = self._bar.maximum() - self._bar.minimum()
         if length <= 0:
             return False
-        steps = max(1, math.ceil(length / (height * 0.8)))
-        return self.glide_by(direction * length / steps, duration_ms)
+        return self.glide_by(direction * length * motion.KEY_SHARE, motion.KEY_MS,
+                             QEasingCurve(QEasingCurve.Type.InOutCubic))
 
     def is_gliding(self) -> bool:
         return self._anim.state() == QVariantAnimation.State.Running
 
-    def glide_by(self, distance: float, duration_ms: int | None = None) -> bool:
+    def glide_by(self, distance: float, duration_ms: int = motion.WHEEL_MS,
+                 curve: QEasingCurve | None = None) -> bool:
         bar = self._bar
-        running = self._anim.state() == QVariantAnimation.State.Running
-        base = self._target if running and self._target is not None else bar.value()
+        running = self.is_gliding() and self._target is not None
+        base = self._target if running else float(bar.value())
+        if not running:
+            self._place = float(bar.value())
         target = max(bar.minimum(), min(bar.maximum(), base + distance))
-        if abs(target - base) < 1:
+        if target == base:
             return False
-        self._target = target
+        start = self._place
         self._anim.stop()
-        self._anim.setStartValue(float(bar.value()))
+        self._target = target
+        self._anim.setEasingCurve(curve or motion.wheel())
+        self._anim.setStartValue(start)
         self._anim.setEndValue(float(target))
-        self._anim.setDuration(duration_ms or self._duration)
+        self._anim.setDuration(duration_ms)
         self._anim.start()
         return True
 
     def _apply(self, value) -> None:
-        if value is not None:
+        if value is not None and self._target is not None:
+            self._place = value
             self._bar.setValue(round(value))
 
     def _clear_target(self) -> None:

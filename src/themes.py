@@ -10,6 +10,9 @@ from PyQt6.QtWidgets import QMenu, QMessageBox, QProxyStyle, QStyle
 
 LIGHT: dict = {
     "app_bg":           "#faf4f4",  # content area — near white with warmth
+    "rail_hover":       "#a88888", "rail_pressed": "#987878",
+    "rail_on_hover":    "#a52f2f", "rail_on_pressed": "#bb4545",
+    "hamburger_hover":  "#a52f2f", "hamburger_pressed": "#bb4545",
     "sidebar_bg":       "#b89898",  # sidebar — distinctly darker rose-grey
     "header_bg":        "#b89898",  # header bar — matches sidebar (unified chrome)
     "border":           "#a88080",
@@ -41,6 +44,9 @@ LIGHT: dict = {
 
 DARK: dict = {
     "app_bg":           "#000000",
+    "rail_hover":       "#404040", "rail_pressed": "#606060",
+    "rail_on_hover":    "#ab2020", "rail_on_pressed": "#cb4040",
+    "hamburger_hover":  "#333333", "hamburger_pressed": "#666666",
     "sidebar_bg":       "#000000",
     "header_bg":        "#000000",
     "border":           "#333333",

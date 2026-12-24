@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from contextlib import closing
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,7 @@ from PyQt6.QtCore import (
     Qt,
     QEasingCurve,
     QEvent,
+    QMargins,
     QMimeData,
     QPoint,
     QPointF,
@@ -23,6 +25,7 @@ from PyQt6.QtCore import (
     QSize,
     QThread,
     QTimer,
+    QVariantAnimation,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
@@ -56,6 +59,8 @@ from PyQt6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QScrollArea,
+    QStyle,
+    QStyleOption,
     QVBoxLayout,
     QWidget,
 )
@@ -74,6 +79,7 @@ from library import (
     natural_key,
 )
 import icons
+import motion
 import prefs
 from archive_handler import open_comic
 from preloader import decode
@@ -82,6 +88,7 @@ from tags_view import ChipFlow, TagDialog, TagsPage
 from helper_client import Helper
 from translating import TranslateBar, TranslationsPage, Translator, can_translate
 from long_paths import on_disk
+from scroll_bar import OverlayScrollBar
 from smooth_scroll import SmoothWheelScroller
 
 
@@ -90,20 +97,22 @@ def _hex_to_rgba(hex_color: str, alpha: int) -> str:
     return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
 
 
-# Tile sizes in pixels. Tiles shrink or grow a little so that every row fills
-# the window exactly.
+# Tile sizes in pixels, measured from Cover. Tiles keep their size; what is left
+# of the width stays empty at the right.
 TILE_W = 160
 COVER_H = 230
 OVERLAY = False  # Currently Reading: big covers with the title on the cover
 _BASE_W = 160
 _TILE_SCALES = {"small": 132, "medium": 160, "large": 212}
 _RATIO = 230 / 160
-_TITLE_FONT_SIZE = 12
-_TITLE_LINE = 18
-_TEXT_TOP = 10       # gap between cover and title
-TILE_SPACING = 20    # between columns
-ROW_SPACING = 22
-GRID_MARGIN = 40
+_TITLE_FONT_SIZE = 14
+_TITLE_LINE = 19
+_TEXT_TOP = 12       # gap between cover and title
+TILE_PAD = 8         # from the edge of a tile to its cover
+TILE_SPACING = 4     # between tiles
+ROW_SPACING = 4
+GRID_MARGIN = 32
+_PRESSED_SCALE = 0.9725
 PROGRESS_H = 2       # line along the bottom of the cover
 STACK_H = 12         # the edges of more comics, above a folder's cover
 
@@ -121,14 +130,11 @@ def set_tile_scale(name: str) -> None:
 
 
 def fit_tiles(viewport_w: int, overlay: bool = False) -> tuple[int, bool]:
-    """Size the tiles so a row fills the view. Returns (columns, size changed)."""
+    """Choose the tile size for the view. Returns (columns, size changed)."""
     global TILE_W, COVER_H, OVERLAY
-    base = 400 if overlay else _BASE_W
-    avail = max(base, viewport_w - 2 * GRID_MARGIN)
-    least = int(base * 0.92)
-    cols = max(1, (avail + TILE_SPACING) // (least + TILE_SPACING))
-    width = (avail - TILE_SPACING * (cols - 1)) // cols
-    width = min(width, base if overlay else int(base * 1.3))
+    width = 400 if overlay else _BASE_W
+    pitch = width + 2 * TILE_PAD + TILE_SPACING
+    cols = max(1, (viewport_w - 2 * GRID_MARGIN) // pitch)
     changed = (width, overlay) != (TILE_W, OVERLAY)
     TILE_W, OVERLAY = width, overlay
     COVER_H = int(width * _RATIO)
@@ -136,7 +142,11 @@ def fit_tiles(viewport_w: int, overlay: bool = False) -> tuple[int, bool]:
 
 
 def tile_height() -> int:
-    return COVER_H if OVERLAY else COVER_H + _TEXT_TOP + _TITLE_LINE * 3
+    return 2 * TILE_PAD + COVER_H + (0 if OVERLAY else 66)
+
+
+def tile_width() -> int:
+    return TILE_W + 2 * TILE_PAD
 
 
 _BG = QColor("#f0e8e8")
@@ -367,10 +377,29 @@ class _BackdropLoader(QThread):
         self.ready.emit(key, out)
 
 
+class _FocusFrame(QWidget):
+    """Where the keyboard is: a white line around the tile, a faint one inside it."""
+
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        w, h, ink = self.width(), self.height(), QColor(_HOVER_OUTLINE)
+        for inset, size, level in ((0, 2, 1.0), (2, 1, 0.3)):
+            ink.setAlphaF(level)
+            x, dw, dh = inset, w - 2 * inset, h - 2 * inset
+            for rect in ((x, x, dw, size), (x, h - x - size, dw, size), (x, x, size, dh), (w - x - size, x, size, dh)):
+                painter.fillRect(*rect, ink)
+
+
 class _Tile(QWidget):
     """Shared base for FolderTile and ComicTile."""
 
     opened = pyqtSignal(str)
+    pressed_at = pyqtSignal(object)     # the tile, for the keyboard to go on from
 
     stacked = False  # folders and shelves show the edges of more comics on top
 
@@ -380,13 +409,31 @@ class _Tile(QWidget):
         self.cover_path: str | None = None
         self._hovered = False
         self._selected = False
+        self._selection_mode = False
+        self._reorder_enabled = False
+        self._reorder_drop_hint: str | None = None
+        self._pressed = False
+        self._press_pos: QPoint | None = None
+        self._drag_started = False
+        self._scale = 1.0
+        self._cover_opacity = 1.0
+        self._shrink = QTimer(self, singleShot=True, interval=16)
+        self._shrink.timeout.connect(lambda: self._set_scale(_PRESSED_SCALE))
+        self._grow_wait = QTimer(self, singleShot=True, interval=180)
+        self._grow = QVariantAnimation(self)
+        self._grow.setDuration(215)
+        self._grow.setStartValue(_PRESSED_SCALE)
+        self._grow.setEndValue(1.0)
+        self._grow.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._grow.valueChanged.connect(self._set_scale)
+        self._grow_wait.timeout.connect(self._grow.start)
+        self._cover_fade: QVariantAnimation | None = None
         self.refit()
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def refit(self) -> None:
         """Take on the current tile size (after the window was resized)."""
         self._tile_h = tile_height()
-        self.setFixedSize(TILE_W, self._tile_h)
+        self.setFixedSize(tile_width(), self._tile_h)
         self.update()
 
     def set_selected(self, selected: bool) -> None:
@@ -410,6 +457,42 @@ class _Tile(QWidget):
         self._pixmap = pixmap
         self.update()
 
+    def fade_cover_in(self, delay_ms: int = 0) -> None:
+        self._set_cover_opacity(0.0)
+        fade = self._cover_fade = QVariantAnimation(self)
+        length = delay_ms + motion.COVER_FADE_MS
+        fade.setDuration(length)
+        fade.setStartValue(0.0)
+        fade.setKeyValueAt(delay_ms / length, 0.0)
+        fade.setEndValue(1.0)
+        fade.valueChanged.connect(self._set_cover_opacity)
+        fade.start()
+
+    def _set_cover_opacity(self, value) -> None:
+        self._cover_opacity = 1.0 if value is None else value
+        self.update()
+
+    def _set_scale(self, value) -> None:
+        self._scale = value or 1.0
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.save()
+        if self._scale != 1.0:
+            painter.translate(self.width() / 2, self.height() / 2)
+            painter.scale(self._scale, self._scale)
+            painter.translate(-self.width() / 2, -self.height() / 2)
+        painter.translate(TILE_PAD, TILE_PAD)
+        self._paint(painter)
+        painter.restore()
+        self._draw_hover_outline(painter)
+
+    def _paint(self, painter: QPainter) -> None:
+        """Draw the tile with the cover's top left corner at (0, 0)."""
+        raise NotImplementedError
+
     def _draw_cover(self, painter: QPainter) -> None:
         r = self._cover_rect()
         if self.stacked:
@@ -425,11 +508,13 @@ class _Tile(QWidget):
                 )
         painter.fillRect(r, _COVER_BG)
         if self._pixmap:
+            painter.setOpacity(self._cover_opacity)
             src = QRectF(self._pixmap.rect())
             if self.stacked:
                 src.setHeight(src.height() * r.height() / COVER_H)
             painter.drawPixmap(QRectF(r), self._pixmap, src)
-        else:
+            painter.setOpacity(1.0)
+        elif not self.cover_path:
             icons.draw(painter, "book", r.center().x(), r.center().y(), _PLACEHOLDER_FG, 28)
         # Fade the foot of the cover so the progress line and titles read clearly.
         fade_h = int(r.height() * (0.45 if OVERLAY else 0.3))
@@ -439,11 +524,14 @@ class _Tile(QWidget):
         painter.fillRect(QRect(0, r.bottom() - fade_h, TILE_W, fade_h + 1), fade)
 
     def _draw_hover_outline(self, painter: QPainter) -> None:
+        """Two pixels just inside the tile, clearer while pressed. Never scaled."""
         if not self._hovered:
             return
-        painter.setPen(QPen(_HOVER_OUTLINE, 2))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(self._cover_rect().adjusted(1, 1, -1, -1))
+        color = QColor(_HOVER_OUTLINE)
+        color.setAlphaF(0.2 if self._pressed else 0.1)
+        w, h = self.width(), self.height()
+        for x, y, dw, dh in ((0, 0, w, 2), (0, h - 2, w, 2), (0, 2, 2, h - 4), (w - 2, 2, 2, h - 4)):
+            painter.fillRect(x, y, dw, dh, color)
 
     def _draw_title(self, painter: QPainter, text: str) -> int:
         """Draw the title; return the Y coordinate for the status line below it."""
@@ -490,9 +578,72 @@ class _Tile(QWidget):
         self._hovered = False
         self.update()
 
+    # ----- pressing: a tile opens when it is let go, like Cover -----
+
+    def set_selection_mode(self, enabled: bool) -> None:
+        self._selection_mode = enabled
+
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        self._pressed = self._hovered = True
+        self._press_pos = event.position().toPoint()
+        self._drag_started = False
+        self._grow_wait.stop()
+        self._grow.stop()
+        self._shrink.start()
+        self.update()
+        self.pressed_at.emit(self)
+
+    def mouseDoubleClickEvent(self, event):
+        self.mousePressEvent(event)
+
+    def _let_go(self) -> None:
+        if not self._pressed:
+            return
+        self._pressed = False
+        if self._shrink.isActive():
+            self._shrink.stop()
+        else:
+            self._grow_wait.start()
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        if self._press_pos is None:
+            return
+        pos = event.position().toPoint()
+        if self._pressed and self._can_drag() and not self._drag_started:
+            if (pos - self._press_pos).manhattanLength() >= _DRAG_THRESHOLD:
+                self._let_go()
+                self._start_drag()
+                return
+        if self._pressed and not self.rect().contains(pos):
+            self._hovered = False
+            self._let_go()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        pressed = self._pressed
+        self._let_go()
+        self._press_pos = None
+        if not pressed:
+            return
+        if self._selection_mode or event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
+        ):
+            self._toggle_selected()
+        else:
             self._on_click()
+
+    def _can_drag(self) -> bool:
+        return self._reorder_enabled
+
+    def _start_drag(self) -> None:
+        _start_grid_reorder_drag(self, self._reorder_key)
+
+    def _toggle_selected(self) -> None:
+        raise NotImplementedError
 
     def _on_click(self):
         raise NotImplementedError
@@ -511,21 +662,13 @@ class FolderTile(_Tile):
         self._selection_mode = False
         self._reorder_enabled = False
         self._reorder_key = f"folder:{folder.path}"
-        self._reorder_drop_hint: str | None = None
-        self._press_pos: QPoint | None = None
-        self._drag_started = False
         self.set_selected(selected)
 
     def set_reorder_enabled(self, enabled: bool) -> None:
         self._reorder_enabled = enabled
         self.setAcceptDrops(enabled)
 
-    def set_selection_mode(self, enabled: bool) -> None:
-        self._selection_mode = enabled
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    def _paint(self, painter: QPainter) -> None:
         self._draw_cover(painter)
         self._draw_read_ratio_progress(
             painter, self._folder.read_count, self._folder.comic_count
@@ -535,53 +678,15 @@ class FolderTile(_Tile):
         status_y = self._draw_title(painter, self._folder.name)
         n = self._folder.comic_count
         self._draw_status(painter, f"{n} comic{'s' if n != 1 else ''}", status_y)
-        _paint_reorder_drop_hint(painter, TILE_W, self._tile_h, self._reorder_drop_hint)
-        self._draw_hover_outline(painter)
+        _paint_reorder_drop_hint(painter, TILE_W, self._tile_h - 2 * TILE_PAD, self._reorder_drop_hint)
 
     def contextMenuEvent(self, event):
         self.menu_requested.emit(
             self._folder.path, event.globalPos().x(), event.globalPos().y()
         )
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            mods = event.modifiers()
-            if self._selection_mode or mods & (
-                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
-            ):
-                self.folder_select_toggled.emit(self._folder.path)
-                return
-            if self._reorder_enabled:
-                self._press_pos = event.position().toPoint()
-                self._drag_started = False
-                return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if (
-            self._reorder_enabled
-            and self._press_pos is not None
-            and not self._drag_started
-            and event.buttons() & Qt.MouseButton.LeftButton
-        ):
-            delta = event.position().toPoint() - self._press_pos
-            if delta.manhattanLength() >= _DRAG_THRESHOLD:
-                self._start_reorder_drag()
-                return
-        if not self._reorder_enabled:
-            super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
-            if not self._drag_started:
-                self._on_click()
-            self._press_pos = None
-            self._drag_started = False
-            return
-        super().mouseReleaseEvent(event)
-
-    def _start_reorder_drag(self) -> None:
-        _start_grid_reorder_drag(self, self._reorder_key)
+    def _toggle_selected(self) -> None:
+        self.folder_select_toggled.emit(self._folder.path)
 
     def dragEnterEvent(self, event):
         key = _grid_reorder_mime_key(event)
@@ -628,8 +733,6 @@ class ComicTile(_Tile):
         self._note = ""
         self._reorder_drop_hint: str | None = None
         self._selection_mode = False
-        self._press_pos: QPoint | None = None
-        self._drag_started = False
         self.setAcceptDrops(False)
 
     def set_file_drag_enabled(self, enabled: bool) -> None:
@@ -641,52 +744,22 @@ class ComicTile(_Tile):
         self._reorder_enabled = enabled
         self.setAcceptDrops(enabled)
 
-    def set_selection_mode(self, enabled: bool) -> None:
-        self._selection_mode = enabled
-
     def contextMenuEvent(self, event):
         self.shelf_action_requested.emit(
             self._comic.id, event.globalPos().x(), event.globalPos().y()
         )
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            mods = event.modifiers()
-            if self._selection_mode or mods & (
-                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
-            ):
-                self.select_toggled.emit(self._comic.id)
-                return
-            if self._reorder_enabled or self._file_drag_enabled:
-                self._press_pos = event.position().toPoint()
-                self._drag_started = False
-                return
-            self._on_click()
+    def _toggle_selected(self) -> None:
+        self.select_toggled.emit(self._comic.id)
 
-    def mouseMoveEvent(self, event):
-        if (
-            self._press_pos is not None
-            and not self._drag_started
-            and event.buttons() & Qt.MouseButton.LeftButton
-        ):
-            delta = event.position().toPoint() - self._press_pos
-            if delta.manhattanLength() >= _DRAG_THRESHOLD:
-                if self._reorder_enabled:
-                    self._start_reorder_drag()
-                elif self._file_drag_enabled:
-                    self._start_file_drag()
-                return
-        if not self._file_drag_enabled and not self._reorder_enabled:
-            super().mouseMoveEvent(event)
+    def _can_drag(self) -> bool:
+        return self._reorder_enabled or self._file_drag_enabled
 
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
-            if not self._drag_started and not ComicTile._is_deleted(self):
-                self._on_click()
-            self._press_pos = None
-            self._drag_started = False
-            return
-        super().mouseReleaseEvent(event)
+    def _start_drag(self) -> None:
+        if self._reorder_enabled:
+            super()._start_drag()
+        else:
+            self._start_file_drag()
 
     def _start_file_drag(self) -> None:
         self._drag_started = True
@@ -703,9 +776,6 @@ class ComicTile(_Tile):
             drag.setPixmap(thumb)
             drag.setHotSpot(QPoint(thumb.width() // 2, thumb.height() // 2))
         drag.exec(Qt.DropAction.MoveAction)
-
-    def _start_reorder_drag(self) -> None:
-        _start_grid_reorder_drag(self, self._reorder_key)
 
     def dragEnterEvent(self, event):
         key = _grid_reorder_mime_key(event)
@@ -739,9 +809,7 @@ class ComicTile(_Tile):
         except Exception:
             return False
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    def _paint(self, painter: QPainter) -> None:
         self._draw_cover(painter)
         self._draw_progress(painter)
         if self._selected:
@@ -749,8 +817,7 @@ class ComicTile(_Tile):
         title = self._comic.title or Path(self._comic.file_path).stem
         status_y = self._draw_title(painter, title)
         self._draw_status(painter, self._status_text(), status_y)
-        _paint_reorder_drop_hint(painter, TILE_W, self._tile_h, self._reorder_drop_hint)
-        self._draw_hover_outline(painter)
+        _paint_reorder_drop_hint(painter, TILE_W, self._tile_h - 2 * TILE_PAD, self._reorder_drop_hint)
 
     def set_note(self, text: str) -> None:
         """Shown in place of the reading status, for example while translating."""
@@ -783,7 +850,6 @@ class BookmarkRow(QPushButton):
     def __init__(self, entry: BookmarkEntry, parent=None):
         super().__init__(parent)
         self._entry = entry
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(96)
         self.setFlat(True)
 
@@ -897,9 +963,6 @@ class ShelfTile(_Tile):
         self._reorder_enabled = False
         self._file_drop_enabled = True
         self._reorder_key = f"shelf:{shelf.id}"
-        self._reorder_drop_hint: str | None = None
-        self._press_pos: QPoint | None = None
-        self._drag_started = False
         self.set_selected(selected)
         self.setAcceptDrops(True)
         self._drop_highlight = False
@@ -914,9 +977,7 @@ class ShelfTile(_Tile):
         self._selection_mode = enabled
         self.setAcceptDrops(not enabled)
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    def _paint(self, painter: QPainter) -> None:
         self._draw_cover(painter)
         self._draw_read_ratio_progress(
             painter, self._read_count, self._comic_count
@@ -931,53 +992,15 @@ class ShelfTile(_Tile):
         status_y = self._draw_title(painter, self._shelf.name)
         n = self._comic_count
         self._draw_status(painter, f"{n} comic{'s' if n != 1 else ''}", status_y)
-        _paint_reorder_drop_hint(painter, TILE_W, self._tile_h, self._reorder_drop_hint)
-        self._draw_hover_outline(painter)
+        _paint_reorder_drop_hint(painter, TILE_W, self._tile_h - 2 * TILE_PAD, self._reorder_drop_hint)
 
     def contextMenuEvent(self, event):
         self.menu_requested.emit(
             self._shelf.id, event.globalPos().x(), event.globalPos().y()
         )
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            mods = event.modifiers()
-            if self._selection_mode or mods & (
-                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
-            ):
-                self.shelf_select_toggled.emit(self._shelf.id)
-                return
-            if self._reorder_enabled:
-                self._press_pos = event.position().toPoint()
-                self._drag_started = False
-                return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if (
-            self._reorder_enabled
-            and self._press_pos is not None
-            and not self._drag_started
-            and event.buttons() & Qt.MouseButton.LeftButton
-        ):
-            delta = event.position().toPoint() - self._press_pos
-            if delta.manhattanLength() >= _DRAG_THRESHOLD:
-                self._start_reorder_drag()
-                return
-        if not self._reorder_enabled:
-            super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
-            if not self._drag_started:
-                self._on_click()
-            self._press_pos = None
-            self._drag_started = False
-            return
-        super().mouseReleaseEvent(event)
-
-    def _start_reorder_drag(self) -> None:
-        _start_grid_reorder_drag(self, self._reorder_key)
+    def _toggle_selected(self) -> None:
+        self.shelf_select_toggled.emit(self._shelf.id)
 
     # --- accept a loose comic dropped onto the shelf to file it there ---
     def _dropped_comic_id(self, event) -> int | None:
@@ -1034,11 +1057,23 @@ class ShelfTile(_Tile):
         self.shelf_opened.emit(self._shelf.id, self._shelf.name)
 
 
-HEADER_TITLE_PX = 15
+HEADER_TITLE_PX = 16
 
 
 def header_title_font() -> QFont:
     return themes.ui_font(HEADER_TITLE_PX, QFont.Weight.Bold)
+
+
+def button_colors() -> str:
+    """Clear, a little lighter under the pointer, lighter still while pressed."""
+    ink = QColor(themes.active()["text"])
+    rgb = f"{ink.red()}, {ink.green()}, {ink.blue()}"
+    return (
+        "QPushButton { background: transparent; border: none; border-radius: 0; margin: 0; padding: 0; }"
+        f"QPushButton:hover {{ background: rgba({rgb}, 26); }}"
+        f"QPushButton:hover:pressed {{ background: rgba({rgb}, 51); }}"
+        "QPushButton:disabled { background: transparent; }"
+    )
 
 
 class _HeaderBackButton(QPushButton):
@@ -1055,17 +1090,12 @@ class _HeaderBackButton(QPushButton):
         self.setText("")
         self.setToolTip("Back")
         self.setFixedSize(self.WIDTH, self.HEIGHT)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        # Same hover highlight as the sidebar rail icons — flush 60×60 square.
-        self.setStyleSheet(
-            "QPushButton { background: transparent; border: none;"
-            " border-radius: 0; margin: 0; }"
-            "QPushButton:hover { background: rgba(255,255,255,0.08); }"
-        )
+        self.setStyleSheet(button_colors())
 
     def set_colors(self, color: str, hover: str | None = None) -> None:
         self._color = QColor(color)
         self._hover_color = QColor(hover or color)
+        self.setStyleSheet(button_colors())
         self.update()
 
     def paintEvent(self, event):
@@ -1088,16 +1118,12 @@ class _HeaderIconButton(QPushButton):
         self.setText("")
         self.setToolTip(tooltip)
         self.setFixedSize(self.SIZE, self.SIZE)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setStyleSheet(
-            "QPushButton { background: transparent; border: none; margin: 0; }"
-            "QPushButton:hover { background: rgba(128,128,128,0.25); }"
-            "QPushButton:disabled { background: transparent; }"
-        )
+        self.setStyleSheet(button_colors())
 
     def set_colors(self, color: str, hover: str | None = None) -> None:
         self._color = QColor(color)
         self._hover_color = QColor(hover or color)
+        self.setStyleSheet(button_colors())
         self.update()
 
     def paintEvent(self, event):
@@ -1112,6 +1138,11 @@ class _HeaderTitle(QLabel):
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self._color = QColor("#2a1818")
+        self._shown = text      # on screen now; follows text() with a fade
+        self._level = 1.0
+        self._fade = QVariantAnimation(self)
+        self._fade.valueChanged.connect(self._set_level)
+        self._fade.finished.connect(self._next_text)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setStyleSheet("background: transparent;")
 
@@ -1119,13 +1150,38 @@ class _HeaderTitle(QLabel):
         self._color = QColor(color)
         self.update()
 
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        if not self.isVisible():
+            self._fade.stop()
+            self._shown, self._level = text, 1.0
+        elif text != self._shown:
+            self._run(0.0, motion.PAGE_FADE_MS)
+
+    def _run(self, to: float, ms: int) -> None:
+        self._fade.stop()
+        self._fade.setStartValue(self._level)
+        self._fade.setEndValue(to)
+        self._fade.setDuration(ms)
+        self._fade.start()
+
+    def _set_level(self, value) -> None:
+        self._level = value or 0.0
+        self.update()
+
+    def _next_text(self) -> None:
+        if self._shown != self.text():
+            self._shown = self.text()
+            self._run(1.0, motion.TITLE_FADE_MS)
+
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.setOpacity(self._level)
         painter.setFont(self.font())
         painter.setPen(self._color)
         r = self.contentsRect()
         text = QFontMetrics(self.font()).elidedText(
-            self.text(), Qt.TextElideMode.ElideRight, r.width()
+            self._shown, Qt.TextElideMode.ElideRight, r.width()
         )
         painter.drawText(r, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
 
@@ -1140,21 +1196,20 @@ class _ChoiceButton(QPushButton):
         super().__init__(text, parent)
         self._icon = icon
         self.setFixedHeight(48)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tip)
-        self.setFont(themes.ui_font(13))
-        self.setStyleSheet(
-            "QPushButton { background: transparent; border: none; margin: 0; }"
-            "QPushButton:hover { background: rgba(128,128,128,0.25); }"
-        )
+        self.setFont(themes.ui_font(14))
+        self.setStyleSheet(button_colors())
 
     def sizeHint(self):
         return QSize(QFontMetrics(self.font()).horizontalAdvance(self.text()) + 56, 48)
 
     def paintEvent(self, event):
+        option = QStyleOption()
+        option.initFrom(self)
+        if self.isDown():
+            option.state |= QStyle.StateFlag.State_Sunken
         painter = QPainter(self)
-        if self.underMouse():
-            painter.fillRect(self.rect(), QColor(128, 128, 128, 64))
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, option, painter, self)
         color = QColor(themes.active()["text"])
         painter.setPen(color)
         painter.setFont(self.font())
@@ -1171,24 +1226,26 @@ class _HeaderBar(QWidget):
     filter_changed = pyqtSignal(str)                   # '' | recently_read | unread | finished
     options_menu_requested = pyqtSignal(int, int)      # global_x, global_y (3-dot menu)
     select_mode_toggled = pyqtSignal()                 # enter/leave multi-select mode
+    select_all_requested = pyqtSignal(bool)            # all, or none
     batch_tag_requested = pyqtSignal()
     batch_favorite_requested = pyqtSignal()
     batch_unfavorite_requested = pyqtSignal()
 
     _SORT_OPTIONS = [
-        ("Title A–Z", "title", "asc"),
-        ("Title Z–A", "title", "desc"),
-        ("Newest first", "date_added", "desc"),
-        ("Oldest first", "date_added", "asc"),
+        ("Title (A-Z)", "title", "asc"),
+        ("Title (Z-A)", "title", "desc"),
+        ("Date added (recent last)", "date_added", "asc"),
+        ("Date added (recent first)", "date_added", "desc"),
     ]
 
     _FILTER_OPTIONS = [
-        ("Everything",    ""),
-        ("Favorites",     "favorite"),
-        ("Recently read", "recently_read"),
-        ("Recently added","recently_added"),
-        ("Unread",        "unread"),
-        ("Finished",      "finished"),
+        ("Everything",        ""),
+        ("To read",           "unread"),
+        ("Recently read",     "recently_read"),
+        ("Currently reading", "in_progress"),
+        ("Recently added",    "recently_added"),
+        ("Favorites",         "favorite"),
+        ("Finished",          "finished"),
     ]
 
     def __init__(self, parent=None):
@@ -1222,13 +1279,12 @@ class _HeaderBar(QWidget):
         self._custom_sort_active = False
         self._custom_sort_menu_builder = None  # callable(menu) populated by BookshelfView
         self._filter_idx = 0
+        self._sort_btn = _ChoiceButton("sort", self._SORT_OPTIONS[0][0], "Sort")
+        self._sort_btn.clicked.connect(self._show_sort_menu)
+        layout.addWidget(self._sort_btn)
         self._filter_btn = _ChoiceButton("filter", self._FILTER_OPTIONS[0][0], "Filter")
         self._filter_btn.clicked.connect(self._show_filter_menu)
         layout.addWidget(self._filter_btn)
-
-        self._select_btn = _HeaderIconButton("select", "Select comics, folders, or bookshelves")
-        self._select_btn.clicked.connect(self.select_mode_toggled)
-        layout.addWidget(self._select_btn)
 
         self._selection_bar = QWidget()
         sel_layout = QHBoxLayout(self._selection_bar)
@@ -1243,11 +1299,18 @@ class _HeaderBar(QWidget):
         self._fav_btn = _HeaderIconButton("favorite", "Favorites")
         self._fav_btn.clicked.connect(self._show_favorite_menu)
         sel_layout.addWidget(self._fav_btn)
-        self._done_btn = _HeaderIconButton("done", "Done")
-        self._done_btn.clicked.connect(self.select_mode_toggled)
-        sel_layout.addWidget(self._done_btn)
+        self._all_btn = _HeaderIconButton("select_all", "Select all")
+        self._all_btn.clicked.connect(lambda: self.select_all_requested.emit(True))
+        sel_layout.addWidget(self._all_btn)
+        self._none_btn = _HeaderIconButton("select_none", "Select none")
+        self._none_btn.clicked.connect(lambda: self.select_all_requested.emit(False))
+        sel_layout.addWidget(self._none_btn)
         self._selection_bar.hide()
         layout.addWidget(self._selection_bar)
+
+        self._select_btn = _HeaderIconButton("select", "Selection")
+        self._select_btn.clicked.connect(self.select_mode_toggled)
+        layout.addWidget(self._select_btn)
 
         self._options_btn = _HeaderIconButton("more", "More")
         self._options_btn.clicked.connect(self._emit_options)
@@ -1257,14 +1320,14 @@ class _HeaderBar(QWidget):
 
     def set_select_enabled(self, enabled: bool) -> None:
         """Show or hide the Select button (library / shelf / folder grids)."""
-        self._select_btn.setVisible(enabled and not self._selection_bar.isVisible())
+        self._select_btn.setVisible(enabled or not self._selection_bar.isHidden())
 
     def set_selection_mode(self, active: bool, label: str = "", actions_enabled: bool = False) -> None:
         """Toggle the header between normal chrome and batch-selection actions."""
         self._selection_bar.setVisible(active)
+        self._sort_btn.setVisible(not active)
         self._filter_btn.setVisible(not active)
-        self._select_btn.setVisible(not active)
-        self._options_btn.setVisible(not active)
+        self._select_btn.setVisible(True)
         if active:
             self._sel_count.setText(label)
             self._tag_btn.setEnabled(actions_enabled)
@@ -1272,7 +1335,7 @@ class _HeaderBar(QWidget):
 
     def set_list_tools_visible(self, on: bool) -> None:
         """Filter and select mean nothing on the list of tags."""
-        for btn in (self._filter_btn, self._select_btn):
+        for btn in (self._sort_btn, self._filter_btn, self._select_btn):
             btn.setVisible(on)
 
     def _show_favorite_menu(self):
@@ -1291,11 +1354,16 @@ class _HeaderBar(QWidget):
         self._custom_sort_menu_builder = builder
 
     def set_custom_sort_label(self, label: str, active: bool) -> None:
-        """Note when a custom order is in use."""
+        """Name the custom order in use on the button."""
         self._custom_sort_active = active
+        self._name_sort(label if active and label else self._SORT_OPTIONS[self._sort_idx][0])
 
-    def add_sort_menu(self, parent_menu) -> None:
-        menu = parent_menu.addMenu("Sort by")
+    def _name_sort(self, text: str) -> None:
+        self._sort_btn.setText(text)
+        self._sort_btn.updateGeometry()
+
+    def _show_sort_menu(self) -> None:
+        menu = themes.make_menu(self)
         for idx, (label, _, _) in enumerate(self._SORT_OPTIONS):
             action = QAction(label, menu)
             action.setCheckable(True)
@@ -1306,16 +1374,19 @@ class _HeaderBar(QWidget):
             menu.addSeparator()
             custom_menu = menu.addMenu("Custom order")
             self._custom_sort_menu_builder(custom_menu)
+        menu.exec(self._sort_btn.mapToGlobal(QPoint(0, self._sort_btn.height())))
 
     def _select_sort(self, idx: int):
         self._custom_sort_active = False
         self._sort_idx = idx
         label, sort_by, order = self._SORT_OPTIONS[idx]
+        self._name_sort(label)
         self.sort_changed.emit(sort_by, order)
 
     def set_sort_index(self, idx: int):
         self._custom_sort_active = False
         self._sort_idx = idx
+        self._name_sort(self._SORT_OPTIONS[idx][0])
 
     def _show_filter_menu(self):
         menu = themes.make_menu(self)
@@ -1375,7 +1446,7 @@ class _HeaderBar(QWidget):
         color = c.get("text", "#ffffff")
         for btn in (
             self._select_btn, self._tag_btn, self._fav_btn,
-            self._done_btn, self._options_btn, self._back_btn,
+            self._all_btn, self._none_btn, self._options_btn, self._back_btn,
         ):
             btn.set_colors(color, color)
         self._sel_count.setFont(themes.ui_font(14))
@@ -1433,6 +1504,7 @@ class BookshelfView(QWidget):
 
         # Async cover loading — tiles render placeholders, covers fill in off-thread.
         self._ordered_tiles: list[_Tile] = []
+        self._grid_widget: QWidget | None = None
         self._reflow_anims: list[QPropertyAnimation] = []
         self._cover_loader: _CoverLoader | None = None
         self._cover_gen: int = 0
@@ -1475,6 +1547,7 @@ class BookshelfView(QWidget):
         self._header.filter_changed.connect(self._on_filter_changed)
         self._header.options_menu_requested.connect(self._on_options_menu)
         self._header.select_mode_toggled.connect(self._toggle_selection_mode)
+        self._header.select_all_requested.connect(self._select_all)
         self._header.batch_tag_requested.connect(self._batch_add_tags)
         self._header.batch_favorite_requested.connect(self._batch_add_favorites)
         self._header.batch_unfavorite_requested.connect(self._batch_remove_favorites)
@@ -1505,7 +1578,13 @@ class BookshelfView(QWidget):
         self._covers_asked = set()
         self._scroll.verticalScrollBar().valueChanged.connect(self._ask_for_covers)
         self._scroll.verticalScrollBar().rangeChanged.connect(self._ask_for_covers)
-        SmoothWheelScroller(self._scroll)
+        self._wheel = SmoothWheelScroller(self._scroll)
+        self._scroll_line = OverlayScrollBar(self._scroll)
+        self._scroll.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._scroll.installEventFilter(self)
+        self._focus_at = 0              # tile the keyboard is on
+        self._focus_shown = False       # only after a key, not after a click
+        self._focus_frame = _FocusFrame()
         self._scroll.viewport().setAcceptDrops(True)
         root.addWidget(self._scroll)
 
@@ -1544,6 +1623,18 @@ class BookshelfView(QWidget):
         self._nav_anim.setEndValue(0.0)
         self._nav_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._nav_anim.finished.connect(self._nav_overlay.hide)
+        self._shown_place: tuple | None = None
+        self._page_back = False
+        self._page_y = 0                # how far below its place the page is while coming in
+        self._page_at = 0.0             # when the page on screen came in
+        self._going_back = False
+        self._page_wait = QTimer(self, singleShot=True)
+        self._page_wait.setTimerType(Qt.TimerType.PreciseTimer)
+        self._page_wait.timeout.connect(self._page_in)
+        self._page_anim = QVariantAnimation(self)
+        self._page_anim.setEasingCurve(motion.settle())
+        self._page_anim.setEndValue(0.0)
+        self._page_anim.valueChanged.connect(lambda v: self._set_page_y(round(v or 0)))
 
         self._grid_widget = QWidget()
         _transparent(self._grid_widget)
@@ -1571,6 +1662,13 @@ class BookshelfView(QWidget):
         self._repopulate()
 
     def _on_back_clicked(self):
+        self._going_back = True
+        try:
+            self._go_back()
+        finally:
+            self._going_back = False
+
+    def _go_back(self):
         if self._tags_mode and self._active_tags:
             self.show_tags()
             return
@@ -1656,9 +1754,6 @@ class BookshelfView(QWidget):
     def _on_options_menu(self, gx: int, gy: int):
         """The top-bar ⋮ menu: refresh actions + bookshelf management for the view."""
         menu = themes.make_menu(self)
-        if not self._header._filter_btn.isHidden():
-            self._header.add_sort_menu(menu)
-            menu.addSeparator()
         is_home = (
             not self._show_hidden_mode
             and not self._currently_reading_mode
@@ -1805,6 +1900,8 @@ class BookshelfView(QWidget):
             return True
         if f == "unread":
             return comic.read_status == "unread"
+        if f == "in_progress":
+            return comic.read_status == "in_progress"
         if f == "finished":
             return comic.read_status == "read"
         if f == "recently_read":
@@ -2116,22 +2213,65 @@ class BookshelfView(QWidget):
         if self._current_folder and not self._show_hidden_mode:
             self._save_folder_sort(self._current_folder)
 
+    def _place(self) -> tuple:
+        return (self._display_order_scope(), tuple(self._active_tags) if self._tags_mode else ())
+
     def _nav_transition(self, switch_fn):
-        """Grab current grid, run switch_fn, fade the grab out."""
+        """Run switch_fn, then change pages like Cover: the old one stays a moment,
+        is gone at once, and the new one comes up from below. A page that only
+        changed in itself, say in its order, fades over."""
+        started = time.monotonic()
         vp = self._scroll.viewport()
         can_animate = self._scroll.isVisible() and vp.width() > 0 and vp.height() > 0
+        self._page_wait.stop()
+        self._page_anim.stop()
+        self._set_page_y(0)
+        self._nav_anim.stop()
+        self._nav_overlay.hide()
         grab = self._scroll.grab() if can_animate else None
+        before = self._shown_place
         switch_fn()
         self._switch_background()
+        moved = self._shown_place = self._place()
+        moved = moved != before
+        if moved:
+            self._page_at = started
+            self._focus_at, self._focus_shown = 0, False
         if grab is None or grab.isNull():
             return
         self._nav_overlay.setPixmap(grab)
         self._nav_overlay.setGeometry(0, 0, vp.width(), vp.height())
         self._nav_overlay.show()
         self._nav_overlay.raise_()
-        self._nav_anim.stop()
         self._nav_opacity.setOpacity(1.0)
-        self._nav_anim.start()
+        if not moved:
+            self._nav_anim.start()
+            return
+        self._page_at = started + motion.PAGE_LEAVE_MS / 1000
+        self._page_back = self._going_back
+        self._set_page_y(vp.height())       # out of sight until its turn
+        self._page_wait.start(max(0, round((self._page_at - time.monotonic()) * 1000)))
+
+    def _page_in(self) -> None:
+        self._nav_overlay.hide()
+        self._nav_overlay.setPixmap(QPixmap())
+        way = motion.PAGE_BACK_WAY if self._page_back else motion.PAGE_IN_WAY
+        self._page_anim.setDuration(motion.PAGE_BACK_MS if self._page_back else motion.PAGE_IN_MS)
+        self._page_anim.setStartValue(float(way))
+        self._set_page_y(way)
+        self._page_anim.start()
+
+    def _set_page_y(self, y: int) -> None:
+        self._page_y = y
+        self._hold_page()
+
+    def _hold_page(self) -> None:
+        """The scroll area puts the page back in its place on every layout."""
+        grid = self._scroll.widget()
+        if grid is not None:
+            y = self._page_y - self._scroll.verticalScrollBar().value()
+            if grid.y() != y:
+                grid.move(grid.x(), y)
 
     def go_to_root(self):
         self._search_timer.stop()
@@ -2736,6 +2876,19 @@ class BookshelfView(QWidget):
         for tile in self._shelf_tiles.values():
             tile.set_selection_mode(True)
 
+    def _select_all(self, on: bool) -> None:
+        for chosen, tiles in (
+            (self._selected_ids, self._comic_tiles),
+            (self._selected_folder_paths, self._folder_tiles),
+            (self._selected_shelf_ids, self._shelf_tiles),
+        ):
+            chosen.clear()
+            chosen.update(tiles if on else ())
+            for tile in tiles.values():
+                tile.set_selected(on)
+                tile.update()
+        self._sync_selection_header()
+
     def _toggle_folder_selection(self, folder_path: str):
         if folder_path in self._selected_folder_paths:
             self._selected_folder_paths.discard(folder_path)
@@ -3052,7 +3205,9 @@ class BookshelfView(QWidget):
 
         self._grid_widget = QWidget()
         _transparent(self._grid_widget)
+        self._focus_frame.setParent(None)
         self._scroll.setWidget(self._grid_widget)
+        self._grid_widget.installEventFilter(self)
         self._bg_label.lower()
         self._apply_background()
 
@@ -3185,7 +3340,6 @@ class BookshelfView(QWidget):
                 layout.addSpacing(16)
                 add = QPushButton("Add a folder of comics")
                 add.setFixedHeight(40)
-                add.setCursor(Qt.CursorShape.PointingHandCursor)
                 add.setStyleSheet(
                     f"QPushButton {{ background: {_PROGRESS_FILL.name()}; color: #ffffff;"
                     f" border: none; padding: 0 24px; }}"
@@ -3300,6 +3454,7 @@ class BookshelfView(QWidget):
                 self._comic_tiles[item.id] = tile
                 tile.set_note(self.translator.short(item.id))
 
+            tile.pressed_at.connect(self._on_tile_pressed)
             self._ordered_tiles.append(tile)
             row_layout.addWidget(tile)
 
@@ -3352,7 +3507,11 @@ class BookshelfView(QWidget):
         if gen != self._cover_gen:
             return  # stale — grid was rebuilt
         if 0 <= index < len(self._ordered_tiles):
-            self._ordered_tiles[index].apply_cover(QPixmap.fromImage(image))
+            tile = self._ordered_tiles[index]
+            tile.apply_cover(QPixmap.fromImage(image))
+            wait = self._page_at - time.monotonic()
+            if wait > -1.0:     # a page that just came in: its covers fade in, one after another
+                tile.fade_cover_in(round(max(0, wait) * 1000) + min(index, 30) * motion.COVER_FADE_STEP_MS)
 
     def _stop_cover_loader(self):
         if self._cover_loader and self._cover_loader.isRunning():
@@ -5038,7 +5197,100 @@ class BookshelfView(QWidget):
         super().showEvent(event)
         self._apply_background()
 
+    # ----- the keyboard in the grid -----
+
+    def _on_tile_pressed(self, tile) -> None:
+        if tile in self._ordered_tiles:
+            self._focus_at = self._ordered_tiles.index(tile)
+        self._scroll.setFocus(Qt.FocusReason.MouseFocusReason)
+        self._show_focus(False)
+
+    def _show_focus(self, on: bool) -> None:
+        self._focus_shown = on and bool(self._ordered_tiles)
+        if not self._focus_shown:
+            self._focus_frame.hide()
+            return
+        self._focus_at = max(0, min(self._focus_at, len(self._ordered_tiles) - 1))
+        tile = self._ordered_tiles[self._focus_at]
+        self._focus_frame.setParent(self._grid_widget)
+        self._focus_frame.setGeometry(
+            QRect(tile.mapTo(self._grid_widget, QPoint(0, 0)), tile.size()).adjusted(-2, -2, 2, 2))
+        self._focus_frame.show()
+        self._focus_frame.raise_()
+
+    def _tile_top(self, index: int) -> int:
+        return self._ordered_tiles[index].mapTo(self._grid_widget, QPoint(0, 0)).y()
+
+    def _tiles_in_view(self) -> list[int]:
+        """Tiles that can be seen from top to bottom."""
+        top = self._scroll.verticalScrollBar().value()
+        end = top + self._scroll.viewport().height()
+        return [i for i, tile in enumerate(self._ordered_tiles)
+                if top <= self._tile_top(i) and self._tile_top(i) + tile.height() <= end]
+
+    def _grid_key(self, key) -> bool:
+        """Move between the tiles; the page jumps just far enough to show the row."""
+        tiles = self._ordered_tiles
+        if not tiles or not isinstance(tiles[0], _Tile):
+            return False
+        K, last, cols, at = Qt.Key, len(tiles) - 1, max(1, self._last_n_cols), self._focus_at
+        if key in (K.Key_Return, K.Key_Enter, K.Key_Space):
+            if self._focus_shown:
+                tiles[at]._toggle_selected() if self._selection_mode else tiles[at]._on_click()
+            return True
+        if key in (K.Key_PageDown, K.Key_PageUp):
+            down = key == K.Key_PageDown
+            seen = self._tiles_in_view() or [at]
+            edge = seen[-1] if down else seen[0]
+            if at == edge or (at > edge) == down:
+                rows = max(1, self._scroll.viewport().height() // (tiles[0].height() + ROW_SPACING))
+                edge = at + (rows if down else -rows) * cols
+            goal = edge
+        elif key in (K.Key_Home, K.Key_End):
+            goal = 0 if key == K.Key_Home else last
+        else:
+            step = {K.Key_Left: -1, K.Key_Right: 1, K.Key_Up: -cols, K.Key_Down: cols}.get(key)
+            if step is None:
+                return False
+            goal = at + step
+            if goal < 0 or goal > last and at // cols == last // cols:
+                goal = at
+        self._focus_at = max(0, min(last, goal))
+        self._wheel.stop()
+        bar, view = self._scroll.verticalScrollBar(), self._scroll.viewport().height()
+        top = self._tile_top(self._focus_at)
+        if self._focus_at < cols:
+            bar.setValue(0)
+        elif top < bar.value():
+            bar.setValue(top - ROW_SPACING)
+        elif top + tiles[self._focus_at].height() > bar.value() + view:
+            bar.setValue(top + tiles[self._focus_at].height() + ROW_SPACING - view)
+        self._show_focus(True)
+        return True
+
+    _GRID_KEYS = {
+        Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp,
+        Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End, Qt.Key.Key_Return, Qt.Key.Key_Enter,
+        Qt.Key.Key_Space,
+    }
+
     def eventFilter(self, obj, event):
+        if obj is self._grid_widget and event.type() == QEvent.Type.Move:
+            if self._page_y:
+                self._hold_page()
+            return False
+        if obj is self._scroll:
+            kind = event.type()
+            if kind == QEvent.Type.ShortcutOverride and event.key() in self._GRID_KEYS and self._ordered_tiles:
+                event.accept()
+                return True
+            if kind == QEvent.Type.KeyPress and event.key() in self._GRID_KEYS and self._ordered_tiles:
+                return self._grid_key(event.key())
+            if kind == QEvent.Type.FocusIn and event.reason() in (
+                    Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+                self._show_focus(True)
+            elif kind == QEvent.Type.FocusOut:
+                self._show_focus(False)
         if obj is self._scroll.viewport():
             if event.type() == QEvent.Type.Resize:
                 self._apply_background()
