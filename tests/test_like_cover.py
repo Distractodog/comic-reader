@@ -198,3 +198,169 @@ class LikeCover(Window):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewRound(Window):
+    """Past the end, the edges on a folder, the search box and the bar while selecting."""
+
+    def scroller(self, height=3000):
+        area = QScrollArea()
+        self.addCleanup(area.close)
+        inside = QWidget()
+        inside.setFixedSize(200, height)
+        area.setWidget(inside)
+        area.resize(300, 700)
+        area.show()
+        glide = SmoothWheelScroller(area)
+        self.moves = []
+        glide.shift = self.moves.append
+        glide._real = type("Fingers", (), {"now": lambda s: True})()
+        return area, glide
+
+    def test_a_flick_into_the_end_runs_past_it_and_comes_back(self):
+        area, glide = self.scroller()
+        bar = area.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        glide._place = float(bar.maximum())
+        for speed, share in ((1200, 0.48), (2300, 0.74), (6000, 1.0)):
+            self.moves.clear()
+            glide.fingers._way, glide.fingers._long, glide.fingers._passed = 500.0, 1.0, 0.1
+            glide.fingers.pace = lambda v=speed: v
+            glide._go(5.0, False)
+            base.spin(0.6)
+            self.assertAlmostEqual(min(self.moves) / -70, share, delta=0.04)
+            self.assertEqual((self.moves[-1], bar.value()), (0.0, bar.maximum()))
+            self.assertEqual(glide._shifted, 0.0)
+            del glide.fingers.pace
+
+    def test_a_swing_that_meets_the_end_is_fast_there(self):
+        import touchpad
+        swipe = touchpad.Swipe()
+        for room, slowest in ((5000, 0), (400, 2500)):
+            swipe.last, swipe.speed = 1.0, 4700.0
+            swipe.lift(1.01)
+            swipe.meet_end(-9000, room)
+            for _ in range(12):
+                swipe.drift(0.008)
+            self.assertEqual(swipe._to_end, room < 850)
+            self.assertGreater(swipe.pace(), slowest)
+        swipe.stop()
+
+    def test_a_page_that_fits_gives_too(self):
+        area, glide = self.scroller(300)
+        self.assertEqual(area.verticalScrollBar().maximum(), 0)
+        for way in (-1, 1):
+            self.moves.clear()
+            glide._go(way * (motion.PULL_DEAD + motion.PULL_SOFT), True)
+            self.assertAlmostEqual(self.moves[-1], -way * 70 * 0.632, delta=0.5)
+            glide._let_go()
+            base.spin(0.4)
+            self.assertGreater(max(abs(m) for m in self.moves), 48)     # it first gives a little more
+            self.assertEqual(self.moves[-1], 0.0)
+
+    def test_the_way_back_is_used_up_before_the_page_moves(self):
+        area, glide = self.scroller()
+        glide._go(-250.0, True)
+        glide._let_go()
+        glide._go(20.0, True)
+        self.assertEqual(area.verticalScrollBar().value(), 0)
+        glide._go(200.0, True)
+        self.assertEqual(self.moves[-1], 0.0)
+        self.assertGreater(area.verticalScrollBar().value(), 150)
+
+    def test_the_wheel_stops_at_the_end(self):
+        _, glide = self.scroller()
+        glide.wheel(120)
+        base.spin(0.3)
+        self.assertEqual(self.moves, [])
+
+    def test_the_edges_on_a_folder(self):
+        self.shelf._show_folders()
+        base.spin(1.5)
+        tile = next(t for t in self.shelf._ordered_tiles if t.stacked)
+        tile._hovered = False
+        picture = tile.grab().toImage()
+        dpr = picture.devicePixelRatio()
+        at = lambda x, y: picture.pixelColor(int((x + 0.5) * dpr), int((y + 0.5) * dpr)).name()
+        for i, (dark, bright, inset) in enumerate(bookshelf._STACK_EDGES):
+            y, x = 8 + 3 * i, 8 + inset
+            self.assertEqual([at(80, y), at(x, y + 1), at(x + 1, y + 1), at(167 - inset, y + 1), at(80, y + 2)],
+                             [dark, dark, "#ffffff", dark, bright])
+        self.assertEqual([at(80, 21), at(9, 21)], ["#ffffff", "#ffffff"])
+        self.assertNotEqual(at(8, 21), "#ffffff")
+
+    def test_the_search_box(self):
+        rail, shelf = self.w._sidebar, self.shelf
+        comic = self.enter()
+        folder = shelf._current_folder
+        rail._btn_search.click()
+        base.spin(0.4)
+        box = rail._search_input
+        self.assertEqual((box.x(), box.width(), box.height(), box.arrow.width()), (48, 264, 48, 40))
+        self.assertTrue(box.isVisible() and rail._search_active)
+        QTest.keyClicks(box, "Alpha 1")
+        base.spin(0.4)
+        self.assertEqual(shelf._search_query, "")           # nothing until Enter
+        QTest.keyClick(box, Qt.Key.Key_Escape)
+        self.assertFalse(rail.is_open())
+        rail._btn_search.click()
+        QTest.keyClicks(box, "Alpha 1")
+        box.arrow.click()
+        base.spin(1.0)
+        header = shelf._header
+        self.assertFalse(rail.is_open())
+        self.assertEqual((rail._active, header._search_box.text()), ("search", "Alpha 1"))
+        self.assertTrue(header._search_box.isVisible() and header.has_back)
+        self.assertFalse(header._title.isVisible() or header._sort_btn.isVisible() or header._filter_btn.isVisible())
+        self.assertIn(comic.id, shelf._comic_tiles)
+        header._search_box.setText("zzqx")
+        base.spin(0.4)
+        self.assertIn(comic.id, shelf._comic_tiles)
+        QTest.keyClick(header._search_box, Qt.Key.Key_Return)
+        base.spin(1.0)
+        self.assertEqual(shelf._ordered_tiles, [])
+        shelf._on_back_clicked()
+        base.spin(1.0)
+        self.assertEqual((shelf._current_folder, shelf._search_query), (folder, ""))
+        self.assertTrue(header._title.isVisible() and not header._search_box.isVisible())
+        shelf.search("Alpha 1")
+        shelf.show_bookmarks()
+        base.spin(0.6)
+        self.assertEqual((shelf._search_query, header._search_box.isVisible()), ("", False))
+
+    def test_the_bar_while_selecting(self):
+        self.enter()
+        base.spin(1.0)
+        shelf, header = self.shelf, self.shelf._header
+        title = header._title.text()
+        shown = lambda: [b.toolTip() for b in header.icon_buttons() if b.isVisible()]
+        self.assertEqual((header._select_btn.width(), header._options_btn.width()), (68, 48))
+        header._select_btn.click()
+        base.spin(0.1)
+        self.assertEqual(shown(), ["Select all", "Select none", "Selection", "More"])
+        self.assertEqual((header._title.text(), header._title.isVisible(), header._sort_btn.isVisible()),
+                         (title, True, False))
+        header._all_btn.click()
+        base.spin(0.1)
+        self.assertEqual(shown(), ["Select all", "Select none", "Mark as read", "Mark as unread",
+                                   "Favorite", "Hide", "Selection", "More"])
+        end = header.width()
+        self.assertEqual([end - b.mapTo(header, QPoint(0, 0)).x() for b in header.icon_buttons()],
+                         [620, 552, 452, 384, 284, 184, 116, 48])
+        ids = set(shelf._selected_ids)
+        header._fav_btn.click()
+        base.spin(0.3)
+        self.assertFalse(shelf._selection_mode)
+        self.assertTrue(all(self.w._library.get_comic_by_id(i).favorite for i in ids))
+        header._select_btn.click()
+        header._all_btn.click()
+        header._fav_btn.click()
+        base.spin(0.3)
+        self.assertFalse(any(self.w._library.get_comic_by_id(i).favorite for i in ids))
+        header._select_btn.click()
+        header._all_btn.click()
+        header._read_btn.click()
+        base.spin(0.3)
+        self.assertEqual({self.w._library.get_comic_by_id(i).read_status for i in ids}, {"read"})
+        for i in ids:
+            self.w._library.set_read_status(i, "unread")

@@ -86,7 +86,10 @@ class _TitleButton(QPushButton):
         dark = QColor(c["text"]).lightness() > 127
         ground = QColor(c["sidebar_bg"])
         ink = QColor(c["text"])
-        if over:
+        if over and dark and self.kind == "back":
+            ground = QColor("#292929" if self.isDown() else "#2d2d2d")
+            ink = QColor("#979797" if self.isDown() else "#ffffff")
+        elif over:
             ground = QColor("#cccccc" if self.isDown() else "#e6e6e6") if dark else QColor(c["hover_bg"])
             ink = QColor("#000000")
         painter = QPainter(self)

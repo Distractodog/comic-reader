@@ -23,6 +23,15 @@ import touchpad_fingers
 _NOTCH = 120  # angleDelta units per physical wheel notch
 
 
+def overshoot(speed: float, pulled: float | None = None) -> float:
+    """How far a page with *speed* px/s runs past its end, as a share of the most.
+    *pulled*: the share the fingers have already pulled it when they are lifted."""
+    reach = 80 / 70
+    if pulled is None:
+        return min(1.0, reach * (1 - math.exp(-speed / 2200)))
+    return min(1.0, reach - (reach - pulled) * math.exp(-(speed / 2400) ** 1.6))
+
+
 def page_height(widget) -> int:
     """Height of the window below its title bar."""
     window = widget.window()
@@ -51,10 +60,12 @@ class SmoothWheelScroller(QObject):
         self._drift.timeout.connect(self._drift_on)
         self._release = QTimer(self, singleShot=True, interval=motion.PULL_REST_MS)
         self._release.timeout.connect(self._let_go)
-        self._back = QVariantAnimation(self)
-        self._back.setDuration(motion.PULL_BACK_MS)
-        self._back.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._back.valueChanged.connect(self._shift)
+        self._course = (0.0, 0.0, 0, 1)     # from where, how far, ms to there, ms back
+        self._side = 1
+        self._used = 0.0        # of the way back, by the fingers
+        self._spring = QVariantAnimation(self)
+        self._spring.valueChanged.connect(self._spring_on)
+        self._spring.finished.connect(lambda: self._shift(0.0))
 
         self._anim = QVariantAnimation(self)
         self._anim.valueChanged.connect(self._apply)
@@ -69,9 +80,10 @@ class SmoothWheelScroller(QObject):
         self._anim.stop()
         self._drift.stop()
         self.fingers.stop()
+        self._release.stop()
+        self._spring.stop()
+        self._pull = 0.0
         if self._shifted:
-            self._back.stop()
-            self._pull = 0.0
             self._shift(0.0)
         self._target = None
 
@@ -105,6 +117,7 @@ class SmoothWheelScroller(QObject):
 
     def _swing(self, now: float) -> None:
         if self.fingers.drifts() and not self._drift.isActive():
+            self.fingers.meet_end(self._bar.minimum() - self._place, self._bar.maximum() - self._place)
             self._drifted_at = now
             self._drift.start()
 
@@ -118,7 +131,7 @@ class SmoothWheelScroller(QObject):
             self.fingers.lift(now)
             if self._pull:
                 self.fingers.stop()
-            self._let_go()
+                self._let_go(self.fingers.speed)
             self._swing(now)
 
     def _drift_on(self) -> None:
@@ -133,40 +146,95 @@ class SmoothWheelScroller(QObject):
             self._drift.stop()
 
     def _go(self, way: float, held: bool) -> None:
-        """Move at once. Past the end the page gives a little while the fingers pull."""
+        """Move at once. Past the end the page gives, also one that is shown whole."""
         low, high = self._bar.minimum(), self._bar.maximum()
-        if self._pull:
+        if self._shifted and not self._pull:        # still on its way back
+            if way * self._shifted > 0:             # away from the end: that is used up first
+                left = abs(self._shifted) - abs(way)
+                if left > 0:
+                    self._used += abs(way)
+                    self._shift(math.copysign(left, self._shifted))
+                    return
+                self._spring.stop()
+                self._shift(0.0)
+                way = math.copysign(left, way)
+            elif held and way:
+                self._pull = math.copysign(self._fingers_for(abs(self._shifted)), way)
+        if self._pull and held:
             pull = self._pull + way
-            if held and pull * self._pull > 0:
+            if pull * self._pull > 0:
                 self._stretch(pull)
                 return
-            if held:
-                self._stretch(0.0)
-                way = pull
+            self._stretch(0.0)
+            way = pull
+        elif self._pull:
+            self._let_go(self.fingers.speed)
+            return
         place = self._place + way
         self._place = max(low, min(high, place))
         self._bar.setValue(round(self._place))
-        if held and place != self._place and high > low:
+        if place == self._place:
+            return
+        if held:
             self._stretch(place - self._place)
-        elif not held:
-            self.fingers.stop() if self._place in (low, high) else None
-            self._let_go()
+        else:
+            speed = self.fingers.pace()
+            self.fingers.stop()
+            if speed * way > 0:
+                self._spring_from(abs(self._shifted), speed)
+
+    def _most(self) -> float:
+        return page_height(self._area) * motion.PULL_SHARE
+
+    def _fingers_for(self, px: float) -> float:
+        """The way of the fingers that pulls the page this far."""
+        return motion.PULL_DEAD - motion.PULL_SOFT * math.log(max(0.001, 1 - px / self._most()))
 
     def _stretch(self, pull: float) -> None:
-        self._back.stop()
+        self._spring.stop()
         self._pull = pull
-        most = page_height(self._area) * motion.PULL_SHARE
-        self._shift(math.copysign(most * (1 - math.exp(-abs(pull) / motion.PULL_SOFT)), -pull) if pull else 0.0)
+        way = max(0.0, abs(pull) - motion.PULL_DEAD)
+        self._shift(math.copysign(self._most() * (1 - math.exp(-way / motion.PULL_SOFT)), -pull) if way else 0.0)
         if pull and self._real.now() is None:
             self._release.start()
 
-    def _let_go(self) -> None:
+    def _let_go(self, speed: float = 0.0) -> None:
+        """The fingers are lifted; with *speed* px/s the page first runs on."""
         self._release.stop()
         if self._pull:
-            self._pull = 0.0
-            self._back.setStartValue(self._shifted)
-            self._back.setEndValue(0.0)
-            self._back.start()
+            side, self._pull = self._pull, 0.0
+            self._spring_from(abs(self._shifted), math.copysign(speed, side) if speed * side > 0 else 0.0, side)
+
+    def _spring_from(self, start: float, speed: float, side: float = 0.0) -> None:
+        most = self._most()
+        if speed:
+            far = max(start, overshoot(abs(speed), start / most if side or start else None) * most)
+            run = motion.PULL_RUN_MS if not start else 30 + 100 * (1 - start / far)
+        else:
+            share, more = motion.PULL_JUMP
+            far, run = min(most, start + max(0.0, start - share * most) * more), 0
+        if far < 0.5:
+            self._shift(0.0)
+            return
+        back = motion.PULL_BACK_FAST_MS if speed and far >= most else motion.PULL_BACK_MS
+        self._side = -1 if (speed or side) > 0 else 1
+        self._course, self._used = (start, far, run, back), 0.0
+        whole = round(run + motion.PULL_STILL_MS + back)
+        self._spring.stop()
+        self._spring.setDuration(whole)
+        self._spring.setStartValue(0.0)
+        self._spring.setEndValue(float(whole))
+        self._spring.start()
+
+    def _spring_on(self, ms) -> None:
+        if ms is None or self._pull:
+            return
+        start, far, run, back = self._course
+        if ms < run:
+            px = start + (far - start) * touchpad.swung(ms / (run * 1.13))
+        else:
+            px = far * (1 - min(1.0, max(0.0, ms - run - motion.PULL_STILL_MS) / back)) ** 2
+        self._shift(self._side * max(0.0, px - self._used))
 
     def _shift(self, px) -> None:
         self._shifted = px or 0.0

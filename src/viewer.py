@@ -642,11 +642,10 @@ class ComicViewer(QGraphicsView):
         if fingers and self._sideways:
             bars[1].setValue(round(bars[1].value() - angle.x() * PX))
             self._glide.fingers.follow(now)
-        elif bars[0].maximum() > 0 and abs(angle.y()) >= abs(angle.x()):
-            self._glide.turned(angle)
-            self._turns.hold()
-        elif fingers:
-            self._glide.fingers.follow(now)     # up and down a whole page does nothing
+        elif fingers or (bars[0].maximum() > 0 and abs(angle.y()) >= abs(angle.x())):
+            self._glide.turned(angle)           # a page that is shown whole only gives a little
+            if bars[0].maximum() > 0:
+                self._turns.hold()
         else:
             turn = self._turns.turn(angle)
             if turn:

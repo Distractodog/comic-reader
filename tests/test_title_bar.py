@@ -102,6 +102,18 @@ class InTheWindow(unittest.TestCase):
             base.spin(0.05)
         self.assertEqual((line.isVisible(), line._shown), (True, 1.0))
 
+    def test_the_back_arrow_is_as_dark_as_covers(self):
+        from title_bar import _TitleButton
+        seen = {}
+        for kind in ("back", "fullscreen"):
+            button = _TitleButton(kind, "")
+            button.underMouse = lambda: True
+            for down in (False, True):
+                button.setDown(down)
+                seen[kind, down] = button.grab().toImage().pixelColor(2, 2).name()
+        self.assertEqual(seen, {("back", False): "#2d2d2d", ("back", True): "#292929",
+                                ("fullscreen", False): "#e6e6e6", ("fullscreen", True): "#cccccc"})
+
 
 if __name__ == "__main__":
     unittest.main()

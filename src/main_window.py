@@ -51,7 +51,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -562,7 +561,7 @@ import bookshelf as bookshelf_mod
 import icons
 import prefs
 from page_change import PageChange
-from bookshelf import BookshelfView
+from bookshelf import BookshelfView, SearchBox
 from dedupe_scanner import DuplicateScanner
 from duplicates_dialog import DuplicatesDialog
 from ebook_viewer import EbookViewer
@@ -681,6 +680,8 @@ class _RailButton(QPushButton):
 class _Sidebar(QWidget):
     """Slim icon rail split into two independent sections.
 
+    The search box beside its icon is there whenever the panel is open.
+
     A fixed top box (hamburger + Library) is part of the top-bar zone and never
     widens or shows labels. Below it, an expanding panel (Currently Reading,
     Search, Settings) is the only part that opens out — it overlays the comics
@@ -697,8 +698,7 @@ class _Sidebar(QWidget):
     organize_clicked = pyqtSignal()
     folders_clicked = pyqtSignal()
     search_clicked = pyqtSignal()
-    search_changed = pyqtSignal(str)
-    search_closed = pyqtSignal()
+    search_asked = pyqtSignal(str)
     settings_clicked = pyqtSignal()
     fullscreen_clicked = pyqtSignal()
     expanded_changed = pyqtSignal()  # emitted when the rail width changes (overlay re-layout)
@@ -762,16 +762,18 @@ class _Sidebar(QWidget):
 
         self._btn_search = self._make_item("", "Search", kind="search")
         self._btn_search.clicked.connect(self._on_search)
-        panel_layout.addWidget(self._btn_search)
-
-        # Search field — hidden until Search is clicked.
-        self._search_input = QLineEdit()
-        self._search_input.setPlaceholderText("Search…")
-        self._search_input.setClearButtonEnabled(True)
-        self._search_input.textChanged.connect(self.search_changed)
+        # Beside the icon, in the open rail only.
+        row = QWidget()
+        row.setFixedHeight(self.CELL)
+        self._btn_search.setParent(row)
+        self._btn_search.setFixedWidth(self.CELL)
+        self._search_input = SearchBox(11, (26, 38, 38), arrow=True, parent=row)
+        self._search_input.setGeometry(self.CELL, 0, self.EXPANDED_W - self.CELL, self.CELL)
+        self._search_input.setFont(themes.ui_font(14))
+        self._search_input.asked.connect(self._ask_search)
         self._search_input.installEventFilter(self)
         self._search_input.hide()
-        panel_layout.addWidget(self._search_input)
+        panel_layout.addWidget(row)
 
         self._btn_folders = self._make_item("", "Manage your folders", kind="sliders")
         self._btn_folders.clicked.connect(lambda: self._on_page("folders", self.folders_clicked))
@@ -813,12 +815,12 @@ class _Sidebar(QWidget):
 
         self._top_buttons = [self._btn_hamburger]
         self._panel_buttons = [
-            self._btn_home, self._btn_reading, self._btn_bookmarks, self._btn_search,
+            self._btn_home, self._btn_reading, self._btn_bookmarks,
             self._btn_folders, self._btn_tags, self._btn_ask, self._btn_organize, self._btn_translations,
         ]
         self._panel_buttons.append(self._btn_fullscreen)
         self._panel_buttons.append(self._btn_settings)
-        self._all_buttons = [*self._top_buttons, *self._panel_buttons]
+        self._all_buttons = [*self._top_buttons, *self._panel_buttons, self._btn_search]
         self._refresh_text()
         self._apply_styles()
         self._relayout()
@@ -832,7 +834,7 @@ class _Sidebar(QWidget):
         return btn
 
     def _refresh_text(self) -> None:
-        want = self._expanded or self._search_active
+        want = self._expanded
         # The top group is fixed: it never shows labels. Only the panel expands.
         for btn in self._top_buttons:
             btn.set_expanded(False)
@@ -876,31 +878,29 @@ class _Sidebar(QWidget):
 
     def set_expanded(self, expanded: bool) -> None:
         self._expanded = expanded
-        want = expanded or self._search_active
+        if not expanded:
+            self._search_active = False
+            self._search_input.clear()
+            self._search_input.clearFocus()
         self._refresh_text()
         self._apply_styles()
-        self._search_input.setVisible(self._search_active and want)
-        self._animate_panel_to(self.EXPANDED_W if want else self.COLLAPSED_W)
+        self._search_input.setVisible(expanded)
+        self._animate_panel_to(self.EXPANDED_W if expanded else self.COLLAPSED_W)
         self.expanded_changed.emit()
 
     def collapse(self) -> None:
         """Close the expanded sidebar/search panel."""
-        if self._search_active:
-            self._close_search_input()
-            return
         if self._expanded:
             self.set_expanded(False)
 
     def is_open(self) -> bool:
-        return self._expanded or self._search_active
+        return self._expanded
 
     # ----- slots -----
 
     def _leave(self) -> None:
         """Something was chosen: close the panel, which lies over the page."""
-        self._close_search_input()
-        if self._expanded:
-            self.set_expanded(False)
+        self.collapse()
 
     def _on_home(self):
         self._leave()
@@ -934,33 +934,26 @@ class _Sidebar(QWidget):
 
     def _on_search(self):
         self.search_clicked.emit()
-        self._search_active = True
         self.set_expanded(True)
-        self._search_input.show()
         self._search_input.setFocus()
-        self._apply_styles()
+
+    def _ask_search(self, text: str) -> None:
+        self._leave()
+        self.set_active("search")
+        self.search_asked.emit(text)
 
     def _on_settings(self):
         self._leave()
         self.settings_clicked.emit()
 
-    def _close_search_input(self):
-        if not self._search_active:
-            return
-        self._search_active = False
-        self._expanded = False
-        self._search_input.blockSignals(True)
-        self._search_input.clear()
-        self._search_input.blockSignals(False)
-        self._search_input.hide()
-        self.search_closed.emit()
-        self.set_expanded(self._expanded)
-
     def eventFilter(self, obj, event):
-        if obj is self._search_input and event.type() == QEvent.Type.KeyPress:
-            if event.key() == Qt.Key.Key_Escape:
-                self._close_search_input()
+        if obj is self._search_input:
+            if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.collapse()
                 return True
+            if event.type() == QEvent.Type.FocusIn and self._expanded:
+                self._search_active = True
+                self._apply_styles()
         return super().eventFilter(obj, event)
 
     # ----- public API -----
@@ -1018,11 +1011,7 @@ class _Sidebar(QWidget):
                 f"QPushButton:hover {{ background: {over}; }}"
                 f"QPushButton:hover:pressed {{ background: {down}; }}"
             )
-        self._search_input.setStyleSheet(
-            f"QLineEdit {{ margin: 6px 8px; padding: 6px 8px; border: 1px solid {c['border']};"
-            f" border-radius: 2px; background: {c['input_bg']}; color: {c['text']}; }}"
-            f"QLineEdit:focus {{ border-color: {c['accent']}; }}"
-        )
+        self._search_input.look()
 
 
 SUPPORTED_FILTERS = [
@@ -1213,8 +1202,8 @@ class MainWindow(QMainWindow):
             signal.connect(lambda a=action: self._from_rail(a))
         self._bookshelf.fill_more_menu = self._fill_more_menu
         self._bookshelf.open_a_file = self.open_file_dialog
-        self._sidebar.search_changed.connect(self._bookshelf.search)
-        self._sidebar.search_closed.connect(self._bookshelf.clear_search)
+        self._sidebar.search_asked.connect(
+            lambda text: self._from_rail(lambda: self._bookshelf.search(text)))
         self._sidebar.settings_clicked.connect(self._open_settings)
         self._sidebar.fullscreen_clicked.connect(self._toggle_window_fullscreen)
 
@@ -2321,7 +2310,9 @@ class MainWindow(QMainWindow):
 
     def _on_folder_level_changed(self, in_folder: bool):
         # Keep the sidebar highlight in sync with the active view.
-        if self._bookshelf._currently_reading_mode:
+        if self._bookshelf._search_query:
+            self._sidebar.set_active("search")
+        elif self._bookshelf._currently_reading_mode:
             self._sidebar.set_active("currently_reading")
         elif self._bookshelf._bookmarks_mode:
             self._sidebar.set_active("bookmarks")

@@ -126,9 +126,10 @@ PROGRESS_H = 2       # line along the bottom of the cover
 STACK_H = 12         # the edges of more comics, above a folder's cover
 
 
-# Edge colour and how far it is set in from the sides, top to bottom.
+# The dark and the bright side of an edge and how far it is set in from the sides, top to
+# bottom. Three rows each: dark, white between two dark ends, bright.
 _STACK_EDGES = (
-    ("#004fd3", 8), ("#e08e00", 6), ("#008d10", 4), ("#d30000", 2), ("#ffffff", 1),
+    ("#00387e", "#004fd3", 8), ("#754a00", "#e08e00", 6), ("#005407", "#008d10", 4), ("#880000", "#d30000", 2),
 )
 
 
@@ -533,24 +534,34 @@ class _Tile(QWidget):
         if self.stacked:
             # Whole screen pixels, so the lines are equally thick at any scaling.
             m = painter.deviceTransform()
-            px = m.m22() or 1.0
-            thick, step = max(1, round(1.2 * px)), max(2, round(2.3 * px))
-            top = round(m.dy() + r.top() * px) - step * len(_STACK_EDGES)
-            for i, (color, inset) in enumerate(_STACK_EDGES):
-                painter.fillRect(
-                    QRectF(inset, (top + i * step - m.dy()) / px, TILE_W - 2 * inset, thick / px),
-                    QColor(color),
-                )
+            px, py, x0, y0 = m.m11() or 1.0, m.m22() or 1.0, m.dx(), m.dy()
+
+            def row(y: float, inset: float, color, high: int = 1) -> None:
+                left, right = round(x0 + inset * px), round(x0 + (TILE_W - inset) * px)
+                painter.fillRect(QRectF((left - x0) / px, (y - y0) / py, (right - left) / px, high / py),
+                                 QColor(color))
+
+            line = max(1, round(py))
+            top = round(y0 + r.top() * py) - 3 * line * len(_STACK_EDGES)
+            for i, (dark, bright, inset) in enumerate(_STACK_EDGES):
+                y = top + 3 * line * i
+                row(y, inset, dark, 2 * line)
+                row(y + line, inset + 1, "#ffffff", line)
+                row(y + 2 * line, inset, bright, line)
         if self._pixmap:        # it fades in over the bare ground, as in Cover
             painter.setOpacity(self._cover_opacity)
             src = QRectF(self._pixmap.rect())
             if self.stacked:
                 src.setHeight(src.height() * r.height() / COVER_H)
             painter.drawPixmap(QRectF(r), self._pixmap, src)
+            if self.stacked:
+                self._draw_cover_edge(row, r, line, y0, py)
         elif self.cover_path:
             return              # nothing until the cover is loaded
         else:
             painter.fillRect(r, _COVER_BG)
+            if self.stacked:
+                self._draw_cover_edge(row, r, line, y0, py)
             icons.draw(painter, "book", r.center().x(), r.center().y(), _PLACEHOLDER_FG, 28)
         # Fade the foot of the cover so the progress line and titles read clearly.
         fade_h = int(r.height() * (0.45 if OVERLAY else 0.3))
@@ -559,6 +570,13 @@ class _Tile(QWidget):
         fade.setColorAt(1, QColor(0, 0, 0, 235 if OVERLAY else 120))
         painter.fillRect(QRect(0, r.bottom() - fade_h, TILE_W, fade_h + 1), fade)
         painter.setOpacity(1.0)
+
+    @staticmethod
+    def _draw_cover_edge(row, r: QRect, line: int, y0: float, py: float) -> None:
+        """The top of a folder's own cover: a darkened row, then a white one."""
+        y = round(y0 + r.top() * py)
+        row(y, 0, QColor(0, 0, 0, 128), 2 * line)
+        row(y + line, 1, "#ffffff", line)
 
     def _draw_hover_outline(self, painter: QPainter) -> None:
         """Two pixels just inside the tile, clearer while pressed. Never scaled."""
@@ -1140,7 +1158,9 @@ class _HeaderIconButton(QPushButton):
 
     SIZE = 48
 
-    def __init__(self, kind: str, tooltip: str, parent=None):
+    WIDE = 68
+
+    def __init__(self, kind: str, tooltip: str, parent=None, wide: bool = False):
         super().__init__(parent)
         self._kind = kind
         self._color = QColor("#ffffff")
@@ -1149,7 +1169,8 @@ class _HeaderIconButton(QPushButton):
         self.setFlat(True)
         self.setText("")
         self.setToolTip(tooltip)
-        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setFixedSize(self.WIDE if wide else self.SIZE, self.SIZE)
+        self.setCheckable(kind == "select")     # blue all over while selecting
         self.setStyleSheet(button_colors())
 
     def set_colors(self, color: str, hover: str | None = None) -> None:
@@ -1161,7 +1182,75 @@ class _HeaderIconButton(QPushButton):
     def paintEvent(self, event):
         super().paintEvent(event)
         color = self._color if self.isEnabled() else self._disabled_color
+        if self.isCheckable() and self.isChecked():
+            QPainter(self).fillRect(self.rect(), QColor("#0078d4"))
+            color = QColor("#ffffff")
         icons.draw(QPainter(self), self._kind, self.width() / 2, self.height() / 2, color, 18)
+
+
+class SearchBox(QLineEdit):
+    """Nothing is looked for until Enter, or the arrow at its end, as in Cover."""
+
+    asked = pyqtSignal(str)
+
+    def __init__(self, left: int, grounds: tuple[int, int, int], arrow: bool = False, parent=None):
+        super().__init__(parent)
+        self._left, self._grounds = left, grounds       # white, of 255: at rest, under the pointer, in use
+        self.setPlaceholderText("Search in Dokusha")
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.returnPressed.connect(self._ask)
+        self.arrow = QPushButton(self) if arrow else None
+        if arrow:
+            self.arrow.setFixedSize(40, 48)
+            self.arrow.setCursor(Qt.CursorShape.ArrowCursor)
+            self.arrow.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.arrow.setToolTip("Search")
+            self.arrow.clicked.connect(self._ask)
+            self.arrow.paintEvent = self._paint_arrow
+        self.look()
+
+    def _ask(self) -> None:
+        if self.text().strip():
+            self.asked.emit(self.text().strip())
+
+    def look(self) -> None:
+        ink = QColor(themes.active()["text"])
+        rgb = f"{ink.red()}, {ink.green()}, {ink.blue()}"
+        rest, over, used = self._grounds
+        ground = used if self.hasFocus() else over if self.underMouse() else rest
+        self.setStyleSheet(
+            f"QLineEdit {{ border: none; border-radius: 0; margin: 0; background: rgba({rgb}, {ground});"
+            f" color: rgb({rgb}); placeholder-text-color: rgba({rgb}, {210 if self.hasFocus() else 135});"
+            f" padding: 0 {44 if self.arrow else 4}px 0 {self._left - 2}px; }}")
+
+    def _paint_arrow(self, event) -> None:
+        painter, ink = QPainter(self.arrow), QColor(themes.active()["text"])
+        ground = QColor(ink)
+        ground.setAlpha(102 if self.arrow.isDown() else 51 if self.arrow.underMouse() else 0)
+        painter.fillRect(self.arrow.rect(), ground)
+        ink.setAlpha(255 if self.hasFocus() else 135)
+        icons.draw(painter, "go", 20, 24, ink, 18)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.arrow:
+            self.arrow.move(self.width() - 40, 0)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.look()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.look()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.look()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.look()
 
 
 class _HeaderTitle(QLabel):
@@ -1260,7 +1349,7 @@ class _MoreApron(QWidget):
     def __init__(self, page: QWidget, header: "_HeaderBar"):
         super().__init__(page)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        buttons = [b for b in (header._select_btn, header._options_btn) if b.isVisible()]
+        buttons = [b for b in header.icon_buttons() if b.isVisible()]
         spot = buttons[0].mapTo(page, QPoint(0, 0))
         self.setGeometry(spot.x() - 10, spot.y(), page.width() - spot.x() + 10, header.height() + self.MORE)
         self._buttons = [(b.mapTo(page, QPoint(b.width() // 2, 0)).x() - self.x(), b) for b in buttons]
@@ -1276,8 +1365,10 @@ class _MoreApron(QWidget):
         for x, button in self._buttons:
             icons.draw(painter, button._kind, x, button.height() / 2, QColor(look["text"]), 18)
             if button._kind != "more":
+                name = painter.fontMetrics().elidedText(
+                    button.toolTip(), Qt.TextElideMode.ElideRight, _HeaderIconButton.WIDE)
                 painter.drawText(QRect(x - 60, self.height() - 23, 120, 16),
-                                 int(Qt.AlignmentFlag.AlignCenter), button.toolTip())
+                                 int(Qt.AlignmentFlag.AlignCenter), name)
 
 
 class _HeaderBar(QWidget):
@@ -1288,9 +1379,10 @@ class _HeaderBar(QWidget):
     options_menu_requested = pyqtSignal()
     select_mode_toggled = pyqtSignal()                 # enter/leave multi-select mode
     select_all_requested = pyqtSignal(bool)            # all, or none
-    batch_tag_requested = pyqtSignal()
     batch_favorite_requested = pyqtSignal()
-    batch_unfavorite_requested = pyqtSignal()
+    batch_status_requested = pyqtSignal(str)           # read | unread
+    batch_hide_requested = pyqtSignal()
+    search_requested = pyqtSignal(str)
 
     _SORT_OPTIONS = [
         ("Title (A-Z)", "title", "asc"),
@@ -1337,6 +1429,16 @@ class _HeaderBar(QWidget):
         self._title.setFixedHeight(_HeaderBackButton.HEIGHT)
         self._title.set_color("#2a1818")
         layout.addWidget(self._title, 1)
+        self._search_box = SearchBox(23, (25, 25, 38))
+        self._search_box.setFont(header_title_font())
+        self._search_box.setFixedSize(360, _HeaderBackButton.HEIGHT)
+        self._search_box.asked.connect(self.search_requested)
+        self._search_box.hide()
+        layout.addWidget(self._search_box)
+        self._search_room = QWidget()
+        self._search_room.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._search_room.hide()
+        layout.addWidget(self._search_room, 1)
 
         self._sort_idx = 0
         self._custom_sort_active = False
@@ -1349,29 +1451,38 @@ class _HeaderBar(QWidget):
         self._filter_btn.clicked.connect(self._show_filter_menu)
         layout.addWidget(self._filter_btn)
 
+        # Cover's order; what needs something chosen comes with the first choice.
         self._selection_bar = QWidget()
         sel_layout = QHBoxLayout(self._selection_bar)
         sel_layout.setContentsMargins(0, 0, 0, 0)
-        sel_layout.setSpacing(2)
-        self._sel_count = QLabel("0 selected")
-        self._sel_count.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        sel_layout.addWidget(self._sel_count)
-        self._tag_btn = _HeaderIconButton("tag", "Tags")
-        self._tag_btn.clicked.connect(self.batch_tag_requested)
-        sel_layout.addWidget(self._tag_btn)
-        self._fav_btn = _HeaderIconButton("favorite", "Favorites")
-        self._fav_btn.clicked.connect(self._show_favorite_menu)
-        sel_layout.addWidget(self._fav_btn)
-        self._all_btn = _HeaderIconButton("select_all", "Select all")
-        self._all_btn.clicked.connect(lambda: self.select_all_requested.emit(True))
+        sel_layout.setSpacing(0)
+
+        def button(kind: str, name: str, clicked) -> _HeaderIconButton:
+            made = _HeaderIconButton(kind, name, wide=True)
+            made.clicked.connect(clicked)
+            return made
+
+        self._all_btn = button("select_all", "Select all", lambda: self.select_all_requested.emit(True))
+        self._none_btn = button("select_none", "Select none", lambda: self.select_all_requested.emit(False))
+        self._read_btn = button("read", "Mark as read", lambda: self.batch_status_requested.emit("read"))
+        self._unread_btn = button("unread", "Mark as unread", lambda: self.batch_status_requested.emit("unread"))
+        self._fav_btn = button("favorite", "Favorite", lambda: self.batch_favorite_requested.emit())
+        self._hide_btn = button("hide", "Hide", lambda: self.batch_hide_requested.emit())
         sel_layout.addWidget(self._all_btn)
-        self._none_btn = _HeaderIconButton("select_none", "Select none")
-        self._none_btn.clicked.connect(lambda: self.select_all_requested.emit(False))
         sel_layout.addWidget(self._none_btn)
+        self._with_choice = QWidget()
+        choice = QHBoxLayout(self._with_choice)
+        choice.setContentsMargins(0, 0, 0, 0)
+        choice.setSpacing(0)
+        for group in ((self._read_btn, self._unread_btn), (self._fav_btn,), (self._hide_btn,)):
+            choice.addSpacing(32)
+            for btn in group:
+                choice.addWidget(btn)
+        sel_layout.addWidget(self._with_choice)
         self._selection_bar.hide()
         layout.addWidget(self._selection_bar)
 
-        self._select_btn = _HeaderIconButton("select", "Selection")
+        self._select_btn = _HeaderIconButton("select", "Selection", wide=True)
         self._select_btn.clicked.connect(self.select_mode_toggled)
         layout.addWidget(self._select_btn)
 
@@ -1385,31 +1496,27 @@ class _HeaderBar(QWidget):
         """Show or hide the Select button (library / shelf / folder grids)."""
         self._select_btn.setVisible(enabled or not self._selection_bar.isHidden())
 
-    def set_selection_mode(self, active: bool, label: str = "", actions_enabled: bool = False) -> None:
+    def set_selection_mode(self, active: bool, chosen: bool = False, all_favorites: bool = False) -> None:
         """Toggle the header between normal chrome and batch-selection actions."""
+        self._with_choice.setVisible(chosen)
         self._selection_bar.setVisible(active)
-        self._sort_btn.setVisible(not active)
-        self._filter_btn.setVisible(not active)
+        searching = not self._search_box.isHidden()
+        self._sort_btn.setVisible(not active and not searching)
+        self._filter_btn.setVisible(not active and not searching)
         self._select_btn.setVisible(True)
-        if active:
-            self._sel_count.setText(label)
-            self._tag_btn.setEnabled(actions_enabled)
-            self._fav_btn.setEnabled(actions_enabled)
+        self._select_btn.setChecked(active)
+        self._fav_btn._kind = "favorite_on" if all_favorites else "favorite"
+        self._fav_btn.setToolTip("Remove from favorites" if all_favorites else "Favorite")
+        self._fav_btn.update()
+
+    def icon_buttons(self) -> list[_HeaderIconButton]:
+        return [self._all_btn, self._none_btn, self._read_btn, self._unread_btn, self._fav_btn,
+                self._hide_btn, self._select_btn, self._options_btn]
 
     def set_list_tools_visible(self, on: bool) -> None:
         """Filter and select mean nothing on the list of tags."""
         for btn in (self._sort_btn, self._filter_btn, self._select_btn):
             btn.setVisible(on)
-
-    def _show_favorite_menu(self):
-        menu = themes.make_menu(self)
-        add = menu.addAction("Add to favorites")
-        add.setEnabled(self._fav_btn.isEnabled())
-        add.triggered.connect(self.batch_favorite_requested)
-        remove = menu.addAction("Remove from favorites")
-        remove.setEnabled(self._fav_btn.isEnabled())
-        remove.triggered.connect(self.batch_unfavorite_requested)
-        menu.drop_from(self._fav_btn)
 
     def set_custom_sort_menu_builder(self, builder) -> None:
         """BookshelfView supplies the Custom order submenu contents."""
@@ -1503,21 +1610,21 @@ class _HeaderBar(QWidget):
         self._title.setText(shelf_name)
         self.set_back(True)
 
-    def set_search_mode(self):
-        self._title.setText("Search")
-        self.set_back(False)
+    def set_search(self, text: str) -> None:
+        """While a search is shown its words are in a box in place of the title."""
+        on = bool(text)
+        if on:
+            self._search_box.setText(text)
+            self.set_back(True)
+        self._title.setVisible(not on)
+        self._search_box.setVisible(on)
+        self._search_room.setVisible(on)
 
     def _apply_btn_styles(self, c: dict) -> None:
         color = c.get("text", "#ffffff")
-        for btn in (
-            self._select_btn, self._tag_btn, self._fav_btn,
-            self._all_btn, self._none_btn, self._options_btn, self._back_btn,
-        ):
+        for btn in (*self.icon_buttons(), self._back_btn):
             btn.set_colors(color, color)
-        self._sel_count.setFont(themes.ui_font(14))
-        self._sel_count.setStyleSheet(
-            f"color: {color}; background: transparent; padding-right: 8px;"
-        )
+        self._search_box.look()
 
     def apply_theme(self, c: dict):
         self.setStyleSheet(
@@ -1670,18 +1777,15 @@ class BookshelfView(QWidget):
         self._header.options_menu_requested.connect(self._on_options_menu)
         self._header.select_mode_toggled.connect(self._toggle_selection_mode)
         self._header.select_all_requested.connect(self._select_all)
-        self._header.batch_tag_requested.connect(self._batch_add_tags)
-        self._header.batch_favorite_requested.connect(self._batch_add_favorites)
-        self._header.batch_unfavorite_requested.connect(self._batch_remove_favorites)
+        self._header.batch_favorite_requested.connect(self._batch_favorite)
+        self._header.batch_status_requested.connect(self._batch_status)
+        self._header.batch_hide_requested.connect(self._batch_hide)
+        self._header.search_requested.connect(self.search)
         self._header.set_custom_sort_menu_builder(self._populate_custom_sort_menu)
         self._header.customContextMenuRequested.connect(self._on_header_folder_menu)
         chrome_layout.addWidget(self._header)
         root.addWidget(self._header_chrome)
 
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(200)
-        self._search_timer.timeout.connect(self._apply_search)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -1802,6 +1906,9 @@ class BookshelfView(QWidget):
             self._going_back = False
 
     def _go_back(self):
+        if self._search_query:
+            self.clear_search()
+            return
         if self._tags_mode and self._active_tags:
             self.show_tags()
             return
@@ -1813,7 +1920,6 @@ class BookshelfView(QWidget):
             if self._sole_shelf_folder(self._current_shelf_id) != self._current_folder:
                 self._show_shelf_folders()
                 return
-        self._search_timer.stop()
         self._search_query = ""
         self._in_search = False
         self._pre_search_folder = None
@@ -1829,32 +1935,39 @@ class BookshelfView(QWidget):
     # ----- Search (driven from the sidebar) -----
 
     def search(self, text: str) -> None:
-        """Run a library search — called by the sidebar search field."""
+        """Look through the library and show what is found as a page of its own."""
         query = text.strip()
-        if query and not self._in_search:
+        if not query:
+            return
+        if not self._in_search:
             self._in_search = True
             self._pre_search_folder = self._current_folder
             self._pre_search_shelf_id = self._current_shelf_id
             self._pre_search_shelf_name = self._current_shelf_name
         self._search_query = query
-        self._search_timer.start()
+        self._nav_transition(self._apply_search)
 
     def clear_search(self) -> None:
         """Close search and return to the view that was active before searching."""
-        self._search_timer.stop()
-        if not self._in_search:
-            self._search_query = ""
-            return
         self._search_query = ""
-        self._apply_search()
+        if self._in_search:
+            self._apply_search()
+
+    def _leave_search(self) -> None:
+        self._search_query = ""
+        self._in_search = False
 
     def _apply_search(self):
         if self._search_query:
             # A search always goes through the whole library, wherever it began.
             self._currently_reading_mode = False
             self._bookmarks_mode = False
-            self._header.set_search_mode()
+            self._show_hidden_mode = False
+            if self._selection_mode:
+                self._exit_selection_mode()
             self._repopulate()
+            self.folder_entered.emit(False)
+            self._header._search_box.setFocus()
         else:
             self._in_search = False
             folder = self._pre_search_folder
@@ -1871,7 +1984,6 @@ class BookshelfView(QWidget):
                 self._show_folders()
 
     def _open_folder_from_search(self, folder_path: str):
-        self._search_timer.stop()
         self._search_query = ""
         self._in_search = False
         self._pre_search_folder = None
@@ -1923,6 +2035,12 @@ class BookshelfView(QWidget):
                 lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
         if is_home:
             menu.addAction("New bookshelf…").triggered.connect(self._create_shelf)
+        if self._selection_mode and self._has_any_selection():
+            menu.addAction("Tags…").triggered.connect(self._batch_add_tags)
+            if shelves := list(self._selected_shelf_ids):
+                self._add_series_entries(menu, sorted(self._known_folder_paths(shelves)), shelves)
+            elif self._selected_folder_paths:
+                self._add_series_entries(menu, sorted(self._selected_folder_paths))
         menu.addAction("Hidden comics").triggered.connect(self.show_hidden)
         if self.fill_more_menu is not None:
             self.fill_more_menu(menu)
@@ -2467,7 +2585,6 @@ class BookshelfView(QWidget):
                 grid.move(grid.x(), y)
 
     def go_to_root(self):
-        self._search_timer.stop()
         self._search_query = ""
         self._in_search = False
         self._pre_search_folder = None
@@ -2514,6 +2631,7 @@ class BookshelfView(QWidget):
             self._current_folder = None
             self._current_shelf_id = None
             self._current_shelf_name = ""
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._show_hidden_mode = False
@@ -2541,6 +2659,7 @@ class BookshelfView(QWidget):
             self._tags_mode = False
             self._page = ""
             self._active_tags = []
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._header.set_comic_mode(folder_name(folder_path))
@@ -2563,6 +2682,7 @@ class BookshelfView(QWidget):
             self._current_folder = sole_folder
             self._current_shelf_id = shelf_id
             self._current_shelf_name = shelf_name
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._show_hidden_mode = False
@@ -2585,6 +2705,7 @@ class BookshelfView(QWidget):
         """Return to the shelf's folder-tile grid from a folder drill-down."""
         def do():
             self._current_folder = None
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._show_hidden_mode = False
@@ -2610,6 +2731,7 @@ class BookshelfView(QWidget):
             self._tags_mode = False
             self._page = ""
             self._active_tags = []
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._header.set_comic_mode(folder_name(folder_path))
@@ -2631,6 +2753,7 @@ class BookshelfView(QWidget):
             self._tags_mode = False
             self._page = ""
             self._active_tags = []
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._header.set_shelf_mode("Hidden")
@@ -2652,6 +2775,7 @@ class BookshelfView(QWidget):
             self._tags_mode = False
             self._page = ""
             self._active_tags = []
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._header.set_shelf_mode("Currently reading")
@@ -2673,6 +2797,7 @@ class BookshelfView(QWidget):
             self._tags_mode = False
             self._page = ""
             self._active_tags = []
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._header.set_shelf_mode("Bookmarks")
@@ -2711,6 +2836,7 @@ class BookshelfView(QWidget):
             self._tags_mode = True
             self._page = ""
             self._active_tags = list(tags or [])
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             if self._active_tags:
@@ -2756,6 +2882,7 @@ class BookshelfView(QWidget):
             self._tags_mode = False
             self._page = key
             self._active_tags = []
+            self._leave_search()
             self._exit_selection_mode()
             self._comic_tiles.clear()
             self._header.set_shelf_mode(title)
@@ -2925,7 +3052,6 @@ class BookshelfView(QWidget):
             and not self._bookmarks_mode
             and not self._tags_mode
             and not self._page
-            and not self._search_query
         )
 
     def _can_reorder_grid(self) -> bool:
@@ -3025,31 +3151,12 @@ class BookshelfView(QWidget):
                 ids.add(comic.id)
         return list(ids)
 
-    def _selection_label(self) -> str:
-        n_comics = len(self._selected_ids)
-        n_folders = len(self._selected_folder_paths)
-        n_shelves = len(self._selected_shelf_ids)
-        total = len(self._resolve_batch_comic_ids())
-        parts: list[str] = []
-        if n_shelves:
-            word = "bookshelf" if n_shelves == 1 else "bookshelves"
-            parts.append(f"{n_shelves} {word}")
-        if n_folders:
-            parts.append(f"{n_folders} folder{'s' if n_folders != 1 else ''}")
-        if n_comics and not n_shelves and not n_folders:
-            return f"{n_comics} selected" if n_comics != 1 else "1 selected"
-        if parts:
-            return f"{', '.join(parts)} ({total} comics)"
-        return "0 selected"
-
     def _sync_selection_header(self) -> None:
         selectable = self._is_selectable_view()
         self._header.set_select_enabled(selectable and not self._selection_mode)
         if self._selection_mode:
             comic_ids = self._resolve_batch_comic_ids()
-            self._header.set_selection_mode(
-                True, self._selection_label(), len(comic_ids) > 0
-            )
+            self._header.set_selection_mode(True, bool(comic_ids), self._all_favorites(comic_ids))
         else:
             self._header.set_selection_mode(False)
             if self._page not in ("", "found") or (self._tags_mode and not self._active_tags):
@@ -3111,31 +3218,33 @@ class BookshelfView(QWidget):
     def _batch_add_tags(self):
         self._edit_tags(self._resolve_batch_comic_ids())
 
-    def _batch_add_favorites(self):
-        target_ids = self._resolve_batch_comic_ids()
-        if not target_ids:
-            return
-        self._library.set_favorites(target_ids, True)
-        self._exit_selection_mode()
-        self._nav_transition(self._repopulate)
-        n = len(target_ids)
-        self.window().statusBar().showMessage(
-            f"Added {n} comic{'s' if n != 1 else ''} to favorites",
-            4000,
-        )
+    def _all_favorites(self, comic_ids: list[int]) -> bool:
+        comics = [self._library.get_comic_by_id(cid) for cid in comic_ids]
+        return bool(comics) and all(c is not None and c.favorite for c in comics)
 
-    def _batch_remove_favorites(self):
+    def _batch_favorite(self):
+        """Favorite, or no longer if all of them are already."""
         target_ids = self._resolve_batch_comic_ids()
         if not target_ids:
             return
-        self._library.set_favorites(target_ids, False)
+        on = not self._all_favorites(target_ids)
+        self._library.set_favorites(target_ids, on)
         self._exit_selection_mode()
         self._nav_transition(self._repopulate)
         n = len(target_ids)
+        comics = f"{n} comic{'s' if n != 1 else ''}"
         self.window().statusBar().showMessage(
-            f"Removed {n} comic{'s' if n != 1 else ''} from favorites",
-            4000,
-        )
+            f"Added {comics} to favorites" if on else f"Removed {comics} from favorites", 4000)
+
+    def _batch_status(self, status: str) -> None:
+        for cid in self._resolve_batch_comic_ids():
+            self._library.set_read_status(cid, status)
+        self._exit_selection_mode()
+        self.refresh_in_place()
+
+    def _batch_hide(self) -> None:
+        if ids := self._resolve_batch_comic_ids():
+            self._remove_comics_from_library(ids)
 
     def _reorder_grid_items(self, dragged_key: str, target_key: str, insert_after: bool):
         keys = list(self._grid_item_keys)
@@ -3419,6 +3528,8 @@ class BookshelfView(QWidget):
         self._grid_item_keys = []
         self._stop_cover_loader()
         self._ordered_tiles = []
+        self._header.set_search(self._search_query)
+        self._sync_selection_header()
         if self._show_desk():
             return
 
@@ -3499,7 +3610,7 @@ class BookshelfView(QWidget):
             items = folders + self._filter_comics(comics)
             if self._sort_by == "custom":
                 items = self._apply_custom_sort_items(items)
-            empty_msg = f'No results for "{self._search_query}"'
+            empty_msg = "No result"
         elif self._current_shelf_id is not None and self._current_folder is None:
             # Shelf top level — show folder tiles for folders with comics on this shelf.
             shelf_folders = self._library.get_shelf_folders(self._current_shelf_id)
@@ -3530,6 +3641,14 @@ class BookshelfView(QWidget):
 
         self._grid_item_keys = [_grid_item_key(item) for item in items]
 
+        if not items and self._search_query:
+            lbl = QLabel(empty_msg)
+            lbl.setStyleSheet(f"color: {_STATUS_FG.name()};")
+            lbl.setFont(themes.ui_font(14))
+            layout.addWidget(lbl, 0, Qt.AlignmentFlag.AlignLeft)
+            layout.addStretch(1)
+            self._apply_background()
+            return
         if not items:
             lbl = QLabel(empty_msg)
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -4027,7 +4146,7 @@ class BookshelfView(QWidget):
         if reply == QMessageBox.StandardButton.Yes:
             for cid in comic_ids:
                 self._library.set_hidden(cid, True)
-            self._clear_selection()
+            self._exit_selection_mode()
             self._nav_transition(self._repopulate)
             self.shelf_changed.emit()
 
@@ -4182,8 +4301,13 @@ class BookshelfView(QWidget):
         shelf_ids: list[int] | None = None,
         selection_label: str | None = None,
     ) -> None:
-        expanded = self._expand_folder_paths_to_subfolders(folder_paths, shelf_ids)
         menu = themes.make_menu(self)
+        self._add_series_entries(menu, folder_paths, shelf_ids, selection_label)
+        menu.exec(QPoint(gx, gy))
+
+    def _add_series_entries(self, menu, folder_paths: list[str], shelf_ids: list[int] | None = None,
+                            selection_label: str | None = None) -> None:
+        expanded = self._expand_folder_paths_to_subfolders(folder_paths, shelf_ids)
         series_menu = menu.addMenu("Series")
         eligible = [
             fp
@@ -4216,7 +4340,6 @@ class BookshelfView(QWidget):
         else:
             empty = series_menu.addAction("Need 2+ comics per folder")
             empty.setEnabled(False)
-        menu.exec(QPoint(gx, gy))
 
     def _persist_folder_chapter_sort(self, folder_paths: list[str]) -> None:
         val = "chapter/asc"

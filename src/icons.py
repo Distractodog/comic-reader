@@ -234,6 +234,28 @@ def _close(p):
     _line(p, 16, 4, 4, 16)
 
 
+def _hide(p):
+    path = QPainterPath(QPointF(1, 10))
+    path.quadTo(QPointF(10, 1), QPointF(19, 10))
+    path.quadTo(QPointF(10, 19), QPointF(1, 10))
+    p.drawPath(path)
+    p.drawEllipse(QPointF(10, 10), 3, 3)
+    _line(p, 3, 17, 17, 3)
+
+
+def _sheet(p):
+    _poly(p, (12, 2), (4, 2), (4, 18), (16, 18), (16, 6), (12, 2), (12, 6), (16, 6))
+
+
+def _read(p):
+    _sheet(p)
+    _poly(p, (6.8, 12), (9, 14.2), (13.2, 9.6))
+
+
+def _go(p):
+    _poly(p, (6, 2), (14, 10), (6, 18))
+
+
 _DRAW = {
     "hamburger": _hamburger, "menu": _hamburger, "home": _home, "book": _book,
     "bookmark": _bookmark, "tag": _tag, "search": _search, "fullscreen": _fullscreen,
@@ -241,7 +263,7 @@ _DRAW = {
     "more": _more, "favorite": _favorite, "done": _done, "fit": _fit,
     "fit_width": _fit_width, "fit_height": _fit_height, "page": _page, "window": _window,
     "select_all": _select_all, "select_none": _select_none, "sliders": _sliders, "image": _image,
-    "close": _close,
+    "close": _close, "read": _read, "unread": _sheet, "hide": _hide, "go": _go,
     "next": _next, "previous": _previous,
     "pages": _pages, "manga": _manga, "sort": _sort, "translate": _translate, "ask": _ask, "organize": _organize,
 }
@@ -252,7 +274,7 @@ _GLYPHS = {
     "home": 0xE80F, "settings": 0xE713, "search": 0xE721, "more": 0xE712, "back": 0xE72B,
     "hamburger": 0xE700, "menu": 0xE700, "sort": 0xE8CB, "filter": 0xE71C, "close": 0xE711,
     "favorite": 0xE734, "favorite_on": 0xE735, "next": 0xE893, "previous": 0xE892,
-    "fullscreen": 0xE740, "window": 0xE73F, "select_all": 0xE8B3,
+    "fullscreen": 0xE740, "window": 0xE73F, "select_all": 0xE8B3, "hide": 0xED1A, "go": 0xE76C,
 }
 
 

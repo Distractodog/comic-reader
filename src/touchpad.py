@@ -26,6 +26,8 @@ SLOW = 300              # px/s; a slower swipe has no swing, if the lifting is o
 SWING_AT = 4740         # px/s, for the next two; further and longer with the speed
 SWING_WAY = 850         # px
 SWING_S = 1.55          # s
+END_SPEED = 0.93        # of the fingers' speed; a swing that reaches the end of the page is
+END_S = 0.27            # s; faster than one that ends by itself
 SWING_CATCH = 0.01      # s; the swing starts a little late and catches up softly
 
 
@@ -61,6 +63,7 @@ class Swipe:
         self._lifted = 0.0      # time of the last turn from the fingers
         self._since = 0.0       # what the page has moved after that
         self._way = self._long = self._passed = 0.0     # the swing: px, s, s
+        self._to_end = False
 
     def touch(self) -> None:
         """Fingers are laid on the touchpad: the page stands still."""
@@ -118,15 +121,34 @@ class Swipe:
         """The way of the swing in this time."""
         self._passed += passed
         part = self._passed / self._long if self._long else 1.0
-        left = self._way * swung(part) - self._since
+        if self._to_end:
+            whole = END_SPEED * self.speed * END_S * (1 - math.exp(-self._passed / END_S))
+        else:
+            whole = self._way * swung(part)
+        left = whole - self._since
         way = left * (1 - math.exp(-passed / SWING_CATCH)) if left * self._way > 0 else 0.0
         self._since += way
         if part >= 1 and (not way or abs(left - way) < 0.5):
             self.stop()
         return way
 
+    def pace(self) -> float:
+        """How fast the swing is now, px/s."""
+        if not self._way or self._passed >= self._long:
+            return 0.0
+        if self._to_end:
+            return END_SPEED * self.speed * math.exp(-self._passed / END_S)
+        part = max(self._passed, 0.008) / self._long
+        steep = 0.55 * 1.7 * part ** -0.45 * (1 - min(1.0, part) ** 0.55) ** 0.7
+        return self._way / self._long * steep
+
+    def meet_end(self, back: float, on: float) -> None:
+        """How far the page can still go, both ways."""
+        self._to_end = self._way < back or self._way > on
+
     def drifts(self) -> bool:
         return self._way != 0.0
 
     def stop(self) -> None:
         self._way = 0.0
+        self._to_end = False
