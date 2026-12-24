@@ -1901,7 +1901,7 @@ class BookshelfView(QWidget):
         use_menu = menu.addMenu("Use order")
         if orders:
             for order in orders:
-                action = QAction(order.name, use_menu)
+                action = QAction(themes.menu_text(order.name), use_menu)
                 action.setCheckable(True)
                 action.setChecked(
                     not self._order_editing
@@ -1921,7 +1921,7 @@ class BookshelfView(QWidget):
         edit_menu = menu.addMenu("Edit order")
         if orders:
             for order in orders:
-                edit_menu.addAction(order.name).triggered.connect(
+                edit_menu.addAction(themes.menu_text(order.name)).triggered.connect(
                     lambda checked, oid=order.id: self._start_edit_order(oid)
                 )
         else:
@@ -3809,14 +3809,14 @@ class BookshelfView(QWidget):
                 if n_all > n_roots:
                     scope += f", {n_all} subfolders"
             series_menu.addAction(
-                f"Set chapter order ({scope})"
+                themes.menu_text(f"Set chapter order ({scope})")
             ).triggered.connect(
                 lambda: self._set_chapter_order_for_folders(
                     folder_paths, shelf_ids=shelf_ids
                 )
             )
             series_menu.addAction(
-                f"Link as reading series… ({scope})"
+                themes.menu_text(f"Link as reading series… ({scope})")
             ).triggered.connect(
                 lambda: self._group_as_series_for_folders(
                     folder_paths, shelf_ids=shelf_ids
@@ -3962,7 +3962,7 @@ class BookshelfView(QWidget):
             move_menu = menu.addMenu("Move folder to shelf")
             for shelf in manual_shelves:
                 sid = shelf.id
-                move_menu.addAction(shelf.name).triggered.connect(
+                move_menu.addAction(themes.menu_text(shelf.name)).triggered.connect(
                     lambda checked=False, fp=folder_path, s=sid: self._add_folder_to_shelf(fp, s)
                 )
 

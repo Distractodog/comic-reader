@@ -114,11 +114,7 @@ class _LoadingOverlay(QWidget):
         if self._source is None or self.width() <= 0 or self.height() <= 0:
             self._scaled = None
             return
-        self._scaled = self._source.scaled(
-            self.size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        self._scaled = themes.fit_pixmap(self._source, self.width(), self.height(), self)
 
     def start(self, cover_path: str | None):
         self._fade.stop()
@@ -159,8 +155,9 @@ class _LoadingOverlay(QWidget):
         p.fillRect(self.rect(), QColor("#000000"))  # match the reader background
         if self._scaled is not None:
             p.setOpacity(0.14)  # heavily greyed out
-            x = (self.width() - self._scaled.width()) // 2
-            y = (self.height() - self._scaled.height()) // 2
+            size = self._scaled.deviceIndependentSize()
+            x = int(self.width() - size.width()) // 2
+            y = int(self.height() - size.height()) // 2
             p.drawPixmap(x, y, self._scaled)
             p.setOpacity(1.0)
         # Single-line spinner: one open arc, smoothly rotating.
@@ -479,7 +476,7 @@ class _HideSidebarDialog(QDialog):
             )
             inner_layout.addWidget(shelf_lbl)
             for shelf in shelves:
-                cb = QCheckBox(shelf.name)
+                cb = QCheckBox(themes.menu_text(shelf.name))
                 cb.setChecked(shelf.id in hidden_ids)
                 inner_layout.addWidget(cb)
                 self._checks.append((shelf.id, cb))
@@ -862,7 +859,7 @@ class _Sidebar(QWidget):
         self.tags_clicked.emit()
 
     def _on_translations(self):
-        self._close_search_input()
+        self._leave()
         self.set_active("translations")
         self.translations_clicked.emit()
 
@@ -1139,6 +1136,7 @@ class MainWindow(QMainWindow):
         self._reader_bar_target_visible = False
         self._chrome_hidden = False
         self._window_fullscreen = False
+        self._was_maximized = False
 
         content = QWidget()
         self._content = content
@@ -1197,6 +1195,9 @@ class MainWindow(QMainWindow):
         self._sidebar.show()
         self._top_chrome.show()
         self._sidebar.expanded_changed.connect(self._position_sidebar_overlay)
+        self._sidebar.expanded_changed.connect(
+            lambda: self._settings_view.isVisible() and self._position_settings_overlay()
+        )
         container.installEventFilter(self)
         self._position_sidebar_overlay()
 
@@ -1336,6 +1337,10 @@ class MainWindow(QMainWindow):
         content = getattr(self, "_content", None)
         if content is None:
             return
+        # Beside the open menu, not under it. The page still fills the space
+        # behind the menu, so the library does not show through at the top.
+        left = _Sidebar.EXPANDED_W - _Sidebar.COLLAPSED_W if self._sidebar.is_open() else 0
+        self._settings_view.setContentsMargins(left, 0, 0, 0)
         self._settings_view.setGeometry(0, 0, content.width(), content.height())
         self._settings_view.raise_()
 
@@ -1833,7 +1838,7 @@ class MainWindow(QMainWindow):
         current = self._ebook_viewer.current_chapter()
         for i, title in enumerate(titles):
             label = f"{i + 1}. {title}"
-            act = chapters_menu.addAction(label)
+            act = chapters_menu.addAction(themes.menu_text(label))
             act.setCheckable(True)
             act.setChecked(i == current)
             act.triggered.connect(lambda _checked=False, idx=i: self._ebook_viewer.show_chapter(idx))
@@ -1867,7 +1872,7 @@ class MainWindow(QMainWindow):
             jump = menu.addMenu("Go to bookmark")
             for b in bookmarks:
                 label = b.label or f"Page {b.page_index + 1}"
-                act = jump.addAction(label)
+                act = jump.addAction(themes.menu_text(label))
                 act.triggered.connect(lambda _c=False, p=b.page_index: self.seek_to_page(p))
 
         menu.exec(self._reader_bar.bookmark_btn_global_pos())
@@ -3206,7 +3211,8 @@ class MainWindow(QMainWindow):
     def _exit_window_fullscreen(self) -> None:
         if not self.isFullScreen():
             return
-        self.showNormal()
+        # Back to how it was: a maximized window stays maximized.
+        self.showMaximized() if self._was_maximized else self.showNormal()
         self._window_fullscreen = False
         if self._is_reading_view():
             self._chrome_hidden = False
@@ -3220,6 +3226,7 @@ class MainWindow(QMainWindow):
         if self._is_reading_view():
             self._chrome_hidden = True
             self._apply_reading_chrome()
+        self._was_maximized = self.isMaximized()
         self.showFullScreen()
         self._window_fullscreen = True
 

@@ -509,7 +509,7 @@ class AboutPanel(_SettingsPanel):
         self._full(self._version)
 
         self._link = QLabel(
-            f'<a href="{APP_REPO_URL}">{APP_REPO_URL}</a>'
+            f'<a style="color: {themes.active()["text"]};" href="{APP_REPO_URL}">{APP_REPO_URL}</a>'
         )
         link_font = themes.ui_font(14)
         self._link.setFont(link_font)

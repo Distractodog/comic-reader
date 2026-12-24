@@ -672,8 +672,11 @@ class TranslationsPage(_Rows):
             words.addWidget(line)
         words.addStretch(1)
         row.addLayout(words, 1)
+        side = QHBoxLayout()
+        side.setSpacing(8)
         for b in buttons:
-            row.addWidget(b)
+            side.addWidget(b)
+        row.addLayout(side)
         layout.addWidget(holder)
 
     def refresh(self) -> None:

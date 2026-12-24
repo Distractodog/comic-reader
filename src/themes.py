@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont, QPalette
+from PyQt6.QtGui import QColor, QFont, QPalette, QPixmap
 from PyQt6.QtWidgets import QMenu, QMessageBox, QProxyStyle, QStyle
 
 LIGHT: dict = {
@@ -75,7 +75,7 @@ UI_FONTS = ["Segoe UI", "Helvetica Neue", "Noto Sans", "Arial"]
 if sys.platform == "win32":
     # Smooth fonts for the letters Segoe UI lacks. Left to itself, Windows picks
     # an old bitmap font for Japanese.
-    UI_FONTS = ["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI", "Malgun Gothic", "Arial"]
+    UI_FONTS = ["Segoe UI", "Yu Gothic UI", "Meiryo", "Microsoft YaHei UI", "Malgun Gothic", "Arial"]
 
 
 def ui_font(px: int = 14, weight=QFont.Weight.Normal) -> QFont:
@@ -83,9 +83,6 @@ def ui_font(px: int = 14, weight=QFont.Weight.Normal) -> QFont:
     font.setFamilies(UI_FONTS)
     font.setPixelSize(px)
     font.setWeight(weight)
-    if sys.platform == "win32":
-        # Plain grey smoothing: no red and blue edges on white-on-black text.
-        font.setStyleStrategy(QFont.StyleStrategy.NoSubpixelAntialias)
     return font
 
 
@@ -99,6 +96,23 @@ class AppStyle(QProxyStyle):
         if hint == QStyle.StyleHint.SH_UnderlineShortcut and sys.platform == "win32":
             return 0
         return super().styleHint(hint, option, widget, returnData)
+
+
+def menu_text(name: str) -> str:
+    """A name as a menu shows it: a single & would become a shortcut mark."""
+    return name.replace("&", "&&")
+
+
+def fit_pixmap(pixmap: QPixmap, w: int, h: int, widget) -> QPixmap:
+    """Scale to fit w x h of the widget, in real screen pixels so it is sharp at
+    125% and other Windows scalings."""
+    dpr = widget.devicePixelRatioF()
+    out = pixmap.scaled(
+        max(1, round(w * dpr)), max(1, round(h * dpr)),
+        Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+    )
+    out.setDevicePixelRatio(dpr)
+    return out
 
 
 def dress_window(window) -> None:

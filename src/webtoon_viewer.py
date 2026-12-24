@@ -62,17 +62,25 @@ class _Spinner(QWidget):
         p.drawArc(cx - r, cy - r, 2 * r, 2 * r, int(-self._angle * 16), 100 * 16)
 
 
+def _to_width(img: QImage, width: int, dpr: float) -> QImage:
+    """Smoothly scaled to real screen pixels, so lines and lettering stay sharp."""
+    out = img.scaledToWidth(max(1, round(width * dpr)), Qt.TransformationMode.SmoothTransformation)
+    out.setDevicePixelRatio(dpr)
+    return out
+
+
 class _PageLoader(QThread):
     """Loads a list of pages in order, scaling off the UI thread."""
 
     image_ready = pyqtSignal(int, int, QImage, QImage)  # gen, page_index, original, scaled
 
-    def __init__(self, reader, indices: list[int], gen: int, display_w: int, parent=None):
+    def __init__(self, reader, indices: list[int], gen: int, display_w: int, dpr: float = 1.0, parent=None):
         super().__init__(parent)
         self._reader = reader
         self._indices = indices
         self._gen = gen
         self._display_w = display_w
+        self._dpr = dpr
         self._abort = False
 
     def abort(self) -> None:
@@ -87,9 +95,7 @@ class _PageLoader(QThread):
                 img = QImage()
                 img.loadFromData(data)
                 if not img.isNull():
-                    scaled = img.scaledToWidth(
-                        self._display_w, Qt.TransformationMode.FastTransformation
-                    )
+                    scaled = _to_width(img, self._display_w, self._dpr)
                     self.image_ready.emit(self._gen, idx, img, scaled)
             except Exception:
                 pass
@@ -434,7 +440,8 @@ class WebtoonViewer(QScrollArea):
         self._loader_gen += 1
         gen = self._loader_gen
         self._loading = set(to_load)
-        self._loader = _PageLoader(self._reader, to_load, gen, self._current_display_w())
+        self._loader = _PageLoader(
+            self._reader, to_load, gen, self._current_display_w(), self.devicePixelRatioF())
         self._loader.image_ready.connect(self._on_image_ready)
         self._loader.start()
 
@@ -463,7 +470,7 @@ class WebtoonViewer(QScrollArea):
             for index, scaled in queue:
                 lbl = self._labels[index]
                 lbl.setPixmap(QPixmap.fromImage(scaled))
-                lbl.setFixedHeight(scaled.height())
+                lbl.setFixedHeight(round(scaled.deviceIndependentSize().height()))
             self._rebuild_tops(first_changed)
         finally:
             self._content.setUpdatesEnabled(True)
@@ -497,10 +504,10 @@ class WebtoonViewer(QScrollArea):
         if img is None:
             return
         display_w = self._current_display_w()
-        scaled = img.scaledToWidth(display_w, Qt.TransformationMode.FastTransformation)
+        scaled = _to_width(img, display_w, self.devicePixelRatioF())
         lbl = self._labels[index]
         lbl.setPixmap(QPixmap.fromImage(scaled))
-        lbl.setFixedHeight(scaled.height())
+        lbl.setFixedHeight(round(scaled.deviceIndependentSize().height()))
 
     def _rerender_all(self) -> None:
         loaded = list(self._loaded)

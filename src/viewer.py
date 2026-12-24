@@ -202,41 +202,26 @@ class ComicViewer(QGraphicsView):
         if src is None or src.isNull():
             return
         smooth = Qt.TransformationMode.SmoothTransformation
-        if self._fit_mode == FitMode.ACTUAL_SIZE:
-            key = ("actual",)
-            disp = src
-        elif self._fit_mode == FitMode.FIT_WIDTH:
-            vw = max(1, self.viewport().width())
-            if src.width() > vw:
-                key = ("fitw", vw)
-                disp = src.scaledToWidth(vw, smooth)
-            else:
-                key = ("src",)
-                disp = src
-        elif self._fit_mode == FitMode.FIT_HEIGHT:
-            vh = max(1, self.viewport().height())
-            if src.height() > vh:
-                key = ("fith", vh)
-                disp = src.scaledToHeight(vh, smooth)
-            else:
-                key = ("src",)
-                disp = src
-        else:  # FIT_PAGE — constrained by whichever dimension is tighter
-            vw = max(1, self.viewport().width())
-            vh = max(1, self.viewport().height())
-            if src.width() > vw or src.height() > vh:
-                key = ("fitp", vw, vh)
-                disp = src.scaled(
-                    vw, vh, Qt.AspectRatioMode.KeepAspectRatio, smooth
-                )
-            else:
-                key = ("src",)
-                disp = src
+        # Scaled to real screen pixels: at 125% a page made for the smaller logical
+        # size would be stretched again on its way to the screen, and look soft.
+        dpr = self.devicePixelRatioF()
+        view, by_w, by_h = self.viewport().size(), 1.0, 1.0
+        if src.width() and src.height():
+            by_w = min(1.0, view.width() / src.width())
+            by_h = min(1.0, view.height() / src.height())
+        part = {FitMode.ACTUAL_SIZE: 1.0, FitMode.FIT_WIDTH: by_w,
+                FitMode.FIT_HEIGHT: by_h}.get(self._fit_mode, min(by_w, by_h))
+        disp, key = src, ("src",)
+        if self._fit_mode != FitMode.ACTUAL_SIZE and part * dpr != 1.0:
+            w, h = max(1, int(src.width() * part * dpr)), max(1, int(src.height() * part * dpr))
+            key, disp = (w, h, dpr), src.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio, smooth)
         if key == self._display_key:
             return
         self._display_key = key
+        if disp is not src:
+            disp.setDevicePixelRatio(dpr)
         self._pixmap_item.setPixmap(disp)
-        self._scene.setSceneRect(disp.rect().toRectF())
+        self._scene.setSceneRect(QRectF(QPointF(0, 0), disp.deviceIndependentSize()))
 
     def _run_slide(self, old_pixmap: QPixmap, new_pixmap: QPixmap, direction: int):
         vp = self.viewport()
@@ -377,25 +362,30 @@ class ComicViewer(QGraphicsView):
             self._apply_display_pixmap()
             self._apply_fit()
 
+    def _scale_view(self, scale: float) -> None:
+        # The page already has the right size: a last half pixel would only blur it.
+        if abs(scale - 1) > 0.003:
+            self.scale(scale, scale)
+
     def _apply_fit(self):
         if not self._has_image:
             return
 
         self.resetTransform()
-        pix_size = self._pixmap_item.pixmap().size()
+        pix_size = self._pixmap_item.pixmap().deviceIndependentSize()
 
         if self._fit_mode == FitMode.FIT_PAGE:
-            self.fitInView(self._pixmap_item, Qt.AspectRatioMode.KeepAspectRatio)
+            if pix_size.width() > 0 and pix_size.height() > 0:
+                self._scale_view(min(self.viewport().width() / pix_size.width(),
+                                     self.viewport().height() / pix_size.height()))
         elif self._fit_mode == FitMode.FIT_WIDTH:
             if pix_size.width() > 0:
-                scale = self.viewport().width() / pix_size.width()
-                self.scale(scale, scale)
+                self._scale_view(self.viewport().width() / pix_size.width())
             # Snap scroll position to top of the page when entering fit-width
             self.verticalScrollBar().setValue(0)
         elif self._fit_mode == FitMode.FIT_HEIGHT:
             if pix_size.height() > 0:
-                scale = self.viewport().height() / pix_size.height()
-                self.scale(scale, scale)
+                self._scale_view(self.viewport().height() / pix_size.height())
             # Snap scroll position to the left edge when entering fit-height
             self.horizontalScrollBar().setValue(0)
         else:  # ACTUAL_SIZE with zoom factor
@@ -612,13 +602,7 @@ class ComicThumbButton(QLabel):
             self.clear()
             self._has_cover = False
             return
-        self.setPixmap(
-            pixmap.scaled(
-                self._w, self._h,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
+        self.setPixmap(themes.fit_pixmap(pixmap, self._w, self._h, self))
         self._has_cover = True
 
     def mousePressEvent(self, event):
@@ -773,8 +757,9 @@ class _ThumbLoader(QThread):
 
     image_ready = pyqtSignal(int, int, QImage)  # gen, page_index, image
 
-    def __init__(self, reader, indices: list[int], gen: int, parent=None):
+    def __init__(self, reader, indices: list[int], gen: int, dpr: float = 1.0, parent=None):
         super().__init__(parent)
+        self._dpr = dpr
         self._reader = reader
         self._indices = indices
         self._gen = gen
@@ -793,10 +778,11 @@ class _ThumbLoader(QThread):
                 img.loadFromData(data)
                 if not img.isNull():
                     scaled = img.scaled(
-                        _THUMB_W, _THUMB_H,
+                        round(_THUMB_W * self._dpr), round(_THUMB_H * self._dpr),
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
+                    scaled.setDevicePixelRatio(self._dpr)
                     self.image_ready.emit(self._gen, i, scaled)
             except Exception:
                 pass
@@ -959,7 +945,8 @@ class ThumbnailStrip(QScrollArea):
             return
         self._stop_loader()
         self._loader_gen += 1
-        self._loader = _ThumbLoader(self._reader, want, self._loader_gen)
+        self._loader = _ThumbLoader(
+            self._reader, want, self._loader_gen, self.devicePixelRatioF())
         self._loader.image_ready.connect(self._on_image_ready)
         self._loader.start()
 
