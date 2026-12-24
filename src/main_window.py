@@ -1223,6 +1223,7 @@ class MainWindow(QMainWindow):
         self._seek_bar.preview.connect(self._on_seek_preview)
         self._reader_footer.prev_comic_clicked.connect(self._open_prev_comic)
         self._reader_footer.next_comic_clicked.connect(self._open_next_comic)
+        self._reader_footer.neighbor_hovered.connect(self._position_footer_thumbs)
         self._reader_bar.menu_requested.connect(self._show_reader_menu)
         self._thumb_strip.page_selected.connect(self.seek_to_page)
         self._webtoon_viewer.page_changed.connect(self._on_webtoon_page_changed)
@@ -1359,29 +1360,23 @@ class MainWindow(QMainWindow):
             self._reader_footer.raise_()
 
     def _position_footer_thumbs(self) -> None:
-        """Float the prev/next covers over the top edge of the footer bar.
-
-        Each cover overlaps the bar by a little and rises above it over the page.
-        Shown only while the footer is visible and the neighbor exists.
-        """
+        """Show the previous or next cover above its arrow while it is pointed at."""
         prev_ov = getattr(self, "_prev_thumb_ov", None)
         if prev_ov is None:
             return
         footer = self._reader_footer
         visible = footer.isVisible() and not self._reader_footer_should_hide
         fw, fh = ReaderFooter.THUMB_W, ReaderFooter.THUMB_H
-        # Bottom of the cover rests just above the bottom of the bar; the rest
-        # of it rises above the bar over the page.
-        lift = 7
-        top = footer.y() + footer.height() - lift - fh
-        margin = 14
+        top = footer.y() - fh - 8
+        margin = 8
         right_x = self._content.width() - margin - fw
-        for thumb, x in (
-            (self._prev_thumb_ov, margin),
-            (self._next_thumb_ov, right_x),
+        on_prev, on_next = footer.pointed_at()
+        for thumb, x, on in (
+            (self._prev_thumb_ov, margin, on_prev),
+            (self._next_thumb_ov, right_x, on_next),
         ):
             thumb.move(x, top)
-            thumb.setVisible(visible and thumb.has_cover())
+            thumb.setVisible(visible and on and thumb.has_cover())
             if thumb.isVisible():
                 thumb.raise_()
 
