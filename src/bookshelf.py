@@ -75,7 +75,7 @@ import icons
 import prefs
 import themes
 from tags_view import ChipFlow, TagDialog, TagsPage
-from translating import TranslateBar, Translator, can_translate
+from translating import TranslateBar, TranslationsPage, Translator, can_translate
 from smooth_scroll import SmoothWheelScroller
 
 
@@ -1383,6 +1383,7 @@ class BookshelfView(QWidget):
         self._currently_reading_mode: bool = False
         self._bookmarks_mode: bool = False
         self._tags_mode: bool = False
+        self._queue_mode: bool = False
         self._active_tags: list[str] = []  # comics must have all of these
         self.fill_more_menu = None  # callable(menu), set by the main window
         self._status_filter: str = ""   # '' | favorite | recently_read | recently_added | unread | finished
@@ -1483,6 +1484,7 @@ class BookshelfView(QWidget):
         self._translate_bar = TranslateBar(self.translator)
         self._translate_bar.read_requested.connect(self.comic_opened)
         self._translate_bar.drop_requested.connect(self._drop_originals)
+        self._translate_bar.queue_requested.connect(self.show_translations)
         root.addWidget(self._translate_bar)
 
         # Fixed background image — content area only (never under the header row).
@@ -1617,6 +1619,7 @@ class BookshelfView(QWidget):
             and not self._currently_reading_mode
             and not self._bookmarks_mode
             and not self._tags_mode
+            and not self._queue_mode
             and not self._search_query
             and self._current_shelf_id is None and self._current_folder is None
         )
@@ -2134,6 +2137,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = False
             self._bookmarks_mode = False
             self._tags_mode = False
+            self._queue_mode = False
             self._active_tags = []
             self._header.set_folder_mode()
             self._restore_view_sort()
@@ -2151,6 +2155,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = False
             self._bookmarks_mode = False
             self._tags_mode = False
+            self._queue_mode = False
             self._active_tags = []
             self._exit_selection_mode()
             self._comic_tiles.clear()
@@ -2180,6 +2185,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = False
             self._bookmarks_mode = False
             self._tags_mode = False
+            self._queue_mode = False
             self._active_tags = []
             if sole_folder is not None:
                 self._header.set_comic_mode(shelf_name)
@@ -2201,6 +2207,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = False
             self._bookmarks_mode = False
             self._tags_mode = False
+            self._queue_mode = False
             self._active_tags = []
             self._header.set_shelf_mode(self._current_shelf_name)
             self._restore_view_sort()
@@ -2217,6 +2224,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = False
             self._bookmarks_mode = False
             self._tags_mode = False
+            self._queue_mode = False
             self._active_tags = []
             self._exit_selection_mode()
             self._comic_tiles.clear()
@@ -2237,6 +2245,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = False
             self._bookmarks_mode = False
             self._tags_mode = False
+            self._queue_mode = False
             self._active_tags = []
             self._exit_selection_mode()
             self._comic_tiles.clear()
@@ -2257,6 +2266,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = True
             self._bookmarks_mode = False
             self._tags_mode = False
+            self._queue_mode = False
             self._active_tags = []
             self._exit_selection_mode()
             self._comic_tiles.clear()
@@ -2277,6 +2287,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = False
             self._bookmarks_mode = True
             self._tags_mode = False
+            self._queue_mode = False
             self._active_tags = []
             self._exit_selection_mode()
             self._comic_tiles.clear()
@@ -2314,6 +2325,7 @@ class BookshelfView(QWidget):
             self._currently_reading_mode = False
             self._bookmarks_mode = False
             self._tags_mode = True
+            self._queue_mode = False
             self._active_tags = list(tags or [])
             self._exit_selection_mode()
             self._comic_tiles.clear()
@@ -2324,6 +2336,27 @@ class BookshelfView(QWidget):
                 self._header._back_btn.hide()
                 self._header._title.setContentsMargins(24, 0, 0, 0)
             self._restore_view_sort()
+            self._repopulate()
+            self.folder_entered.emit(False)
+        self._nav_transition(do)
+
+    def show_translations(self):
+        """What is being translated, what waits, and what is ready."""
+        def do():
+            self._current_folder = None
+            self._current_shelf_id = None
+            self._current_shelf_name = ""
+            self._show_hidden_mode = False
+            self._currently_reading_mode = False
+            self._bookmarks_mode = False
+            self._tags_mode = False
+            self._queue_mode = True
+            self._active_tags = []
+            self._exit_selection_mode()
+            self._comic_tiles.clear()
+            self._header.set_shelf_mode("Translations")
+            self._header._back_btn.hide()
+            self._header._title.setContentsMargins(24, 0, 0, 0)
             self._repopulate()
             self.folder_entered.emit(False)
         self._nav_transition(do)
@@ -2402,7 +2435,7 @@ class BookshelfView(QWidget):
             self._exit_selection_mode()
 
     def _after_translation(self) -> None:
-        if not self.is_busy():
+        if not self.is_busy() and not self._queue_mode:
             self.refresh_in_place()
 
     def _grid_statuses(self) -> None:
@@ -2443,6 +2476,7 @@ class BookshelfView(QWidget):
             and not self._currently_reading_mode
             and not self._bookmarks_mode
             and not self._tags_mode
+            and not self._queue_mode
             and not self._search_query
         )
 
@@ -2569,7 +2603,7 @@ class BookshelfView(QWidget):
             )
         else:
             self._header.set_selection_mode(False)
-            if self._tags_mode and not self._active_tags:
+            if self._queue_mode or (self._tags_mode and not self._active_tags):
                 self._header.set_list_tools_visible(False)
 
     def _toggle_selection_mode(self):
@@ -2894,6 +2928,7 @@ class BookshelfView(QWidget):
         self._last_order_scope = scope
         self._sync_header_folder_menu()
         self._sync_selection_header()
+        self._translate_bar.set_off(self._queue_mode)
         n_cols = self._n_cols()
         self._last_n_cols = n_cols
 
@@ -2935,6 +2970,13 @@ class BookshelfView(QWidget):
                 items = self._apply_custom_sort_items(items)
             empty_msg = ("Nothing in progress.\n"
                          "Comics you're partway through show up here.")
+        elif self._queue_mode and not self._search_query:
+            page = TranslationsPage(self.translator, self._library)
+            page.read_requested.connect(self.comic_opened)
+            page.drop_requested.connect(self._drop_originals)
+            layout.addWidget(page, 1)
+            self._apply_background()
+            return
         elif self._tags_mode and not self._active_tags and not self._search_query:
             counts = self._library.get_tag_counts()
             if counts:
@@ -3075,6 +3117,8 @@ class BookshelfView(QWidget):
                 and not self._currently_reading_mode
                 and not self._bookmarks_mode
                 and not self._tags_mode
+                and not self._queue_mode
+            and not self._queue_mode
                 and not self._search_query
                 and self._current_shelf_id is None and self._current_folder is None
             )
@@ -4805,6 +4849,9 @@ class BookshelfView(QWidget):
     def _apply_background(self) -> None:
         w, h = self.width(), self.height()
         if w <= 0 or h <= 0:
+            return
+        if self._queue_mode or (self._tags_mode and not self._active_tags):
+            self._bg_label.hide()  # pages of text are easier to read on a plain colour
             return
         auto = None
         if not self._bg_spec:

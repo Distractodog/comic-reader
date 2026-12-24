@@ -15,21 +15,25 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 
-from PyQt6.QtCore import QFile, QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QFile, QObject, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 import themes
 from archive_handler import open_comic
-from library import Library, _default_db_path
+from library import Library, _default_db_path, natural_key
 from library_scanner import _cloud_only, _probe, _write_cover
 
 TASK = "MangaDrop"
 READY_TO_COPY = {".cbz", ".zip"}
 CONVERTED = {".cbr", ".cb7", ".cbt", ".rar", ".7z", ".pdf"}
 SUFFIX = " (English)"
+PICTURES = (".jpg", ".jpeg", ".png", ".webp")
+USUAL_PACE = 55  # seconds a page, as measured on a laptop without a graphics card
 
 
 def _home() -> Path:
@@ -72,14 +76,15 @@ def _start_manga_drop() -> None:
                        creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def _seconds_per_page() -> float | None:
+def _seconds_per_page() -> float:
+    """From the last comics Manga Drop finished."""
     try:
         text = (_home() / "logs" / "mangadrop.log").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
+        return USUAL_PACE
     past = re.findall(r" pages=(\d+) seconds=([\d.]+) result=(?:success|partial)", text)[-10:]
     pages = sum(int(p) for p, _ in past)
-    return sum(float(s) for _, s in past) / pages if pages else None
+    return sum(float(s) for _, s in past) / pages if pages else USUAL_PACE
 
 
 def _pack(source: Path, target: Path) -> None:
@@ -92,6 +97,25 @@ def _pack(source: Path, target: Path) -> None:
             data = reader.get_page_bytes(i)
             kind = ".png" if data[:4] == b"\x89PNG" else ".webp" if data[8:12] == b"WEBP" else ".jpg"
             z.writestr(f"{i + 1:04d}{kind}", data)
+
+
+def _about(seconds: float) -> str:
+    minutes = max(1, round(seconds / 60))
+    if minutes < 60:
+        return f"about {minutes} min"
+    hours, rest = divmod(round(minutes / 5) * 5, 60)
+    return f"about {hours} h {rest} min" if rest else f"about {hours} h"
+
+
+def _clock(seconds: float) -> str:
+    """When something that takes this long will be done."""
+    end = time.time() + seconds
+    when = time.strftime("%I:%M %p", time.localtime(end)).lstrip("0")
+    days = (time.mktime(time.strptime(time.strftime("%Y%m%d", time.localtime(end)), "%Y%m%d"))
+            - time.mktime(time.strptime(time.strftime("%Y%m%d"), "%Y%m%d"))) / 86400
+    if days < 0.5:
+        return f"ready around {when}"
+    return f"ready {'tomorrow' if days < 1.5 else time.strftime('%A', time.localtime(end))} around {when}"
 
 
 def _free(folder: Path, stem: str, *others: Path) -> Path:
@@ -125,6 +149,7 @@ class Translator(QObject):
             elif job["state"] == "fetching":
                 job["state"] = "waiting"
         self._work: queue.Queue = queue.Queue()
+        self._counted: dict[tuple, int] = {}
         self._open = True
         self._back.connect(lambda done, error: done(error) if self._open else None)
         threading.Thread(target=self._files, daemon=True).start()
@@ -233,16 +258,11 @@ class Translator(QObject):
         if not waiting or places is None:
             return
         inbox, outbox, problems = places
-        try:
-            line = (outbox / "_status.txt").read_text(encoding="utf-8").splitlines()[0]
-        except (OSError, IndexError):
-            line = ""
-        line = line.removeprefix("Current: ")
+        page = self._page_now(outbox)
         for job in waiting:
             name = job["name"]
             if (inbox / name).exists():
-                now = re.match(re.escape(name) + r" \u2014 page (\d+)/(\d+)", line)
-                job["page"], job["of"] = (int(now[1]), int(now[2])) if now else (0, 0)
+                job["page"], job["of"] = page[1:] if page and page[0] == name else (0, 0)
             elif (outbox / name).exists():
                 self._fetch(job, outbox / name, inbox / "Done" / name, problems / name)
             elif (problems / name).exists():
@@ -329,6 +349,62 @@ class Translator(QObject):
 
         self._work.put((work, done))
 
+    # ----- the queue -----
+
+    def _page_count(self, path: Path) -> int:
+        """Pages of a comic that was put in Manga Drop's folder from elsewhere."""
+        try:
+            key = (path.name, path.stat().st_mtime)
+            if key not in self._counted:
+                if path.is_dir():
+                    names = [p.name for p in path.rglob("*")]
+                elif path.suffix.lower() in READY_TO_COPY:
+                    with zipfile.ZipFile(path) as z:
+                        names = z.namelist()
+                else:
+                    names = [path.name]
+                self._counted[key] = sum(n.lower().endswith(PICTURES) for n in names)
+            return self._counted[key]
+        except (OSError, zipfile.BadZipFile):
+            return 0
+
+    def queue(self) -> list[dict]:
+        """Everything still to do, in the order Manga Drop takes it: by name.
+        Each has title, pages, page, seconds (its own) and ends (from now)."""
+        places = folders()
+        if places is None:
+            return []
+        mine = {j["name"]: j for j in self.jobs if j["state"] in ("copying", "waiting", "fetching")}
+        rows = [{"title": j["title"], "pages": j.get("of") or j["pages"], "page": j.get("page", 0),
+                 "job": j, "name": n} for n, j in mine.items()]
+        try:
+            others = [p for p in places[0].iterdir()
+                      if p.name not in mine and not p.name.startswith((".", "_")) and p.name.lower() != "done"
+                      and (p.is_dir() or p.suffix.lower() in (*READY_TO_COPY, *PICTURES))]
+        except OSError:
+            others = []
+        page = self._page_now(places[1])
+        for p in others:
+            at, of = page[1:] if page and page[0] == p.name else (0, 0)
+            rows.append({"title": p.stem, "pages": of or self._page_count(p), "page": at,
+                         "job": None, "name": p.name})
+        rows.sort(key=lambda r: (not r["page"], natural_key(r["name"])))
+        pace, ends = _seconds_per_page(), 0.0
+        for r in rows:
+            r["seconds"] = max(1, r["pages"] - max(0, r["page"] - 1)) * pace
+            ends += r["seconds"]
+            r["ends"] = ends
+        return rows
+
+    @staticmethod
+    def _page_now(outbox: Path) -> tuple[str, int, int] | None:
+        try:
+            line = (outbox / "_status.txt").read_text(encoding="utf-8").splitlines()[0]
+        except (OSError, IndexError):
+            return None
+        now = re.match(r"Current: (.*) \u2014 page (\d+)/(\d+)", line)
+        return (now[1], int(now[2]), int(now[3])) if now else None
+
     # ----- the choice -----
 
     def drop_original(self, job: dict) -> str | None:
@@ -357,10 +433,7 @@ class Translator(QObject):
         if job.get("asleep"):
             return f"{title} is waiting. Manga Drop is not running."
         if job.get("page"):
-            pace = _seconds_per_page()
-            left = round((job["of"] - job["page"] + 1) * pace / 60) if pace else 0
-            return (f"Translating {title}, page {job['page']} of {job['of']}"
-                    + (f", about {left} min left" if left else ""))
+            return f"Translating {title}, page {job['page']} of {job['of']}"
         return f"{title} is waiting to be translated"
 
     def short(self, comic_id: int) -> str:
@@ -371,100 +444,295 @@ class Translator(QObject):
         return f"Translating, page {job['page']} of {job['of']}" if job.get("page") else "Waiting to translate"
 
 
-class TranslateBar(QWidget):
-    """Below the library: what is being translated, and the choice when it is done."""
+class _Progress(QWidget):
+    """A thin line that fills up, as under the covers."""
+
+    def __init__(self, height: int, parent=None):
+        super().__init__(parent)
+        self._part = 0.0
+        self.setFixedHeight(height)
+
+    def set_part(self, part: float) -> None:
+        self._part = min(1.0, max(0.0, part))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        c = themes.active()
+        p.fillRect(self.rect(), QColor(128, 128, 128, 80))
+        p.fillRect(QRectF(0, 0, self.width() * self._part, self.height()), QColor(c["accent"]))
+
+
+def _label(text: str, px: int = 14, weight: int = 400, soft: bool = False) -> QLabel:
+    c = themes.active()
+    label = QLabel()
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText(text)
+    label.setFont(themes.ui_font(px, weight))
+    label.setMinimumWidth(40)
+    label.setStyleSheet(f"color: {c['text_secondary' if soft else 'text']}; background: transparent;")
+    return label
+
+
+def _button(words: str, action, main: bool = False) -> QPushButton:
+    c = themes.active()
+    b = QPushButton(words)
+    b.setFont(themes.ui_font(13))
+    b.setFixedHeight(30)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    if "only English" in words:
+        b.setToolTip("The original goes to the Recycle Bin")
+    back = c["accent"] if main else "rgba(128,128,128,0.22)"
+    over = c["accent_dark"] if main else "rgba(128,128,128,0.42)"
+    b.setStyleSheet(
+        f"QPushButton {{ background: {back}; color: {'#ffffff' if main else c['text']};"
+        f" border: none; border-radius: 2px; padding: 0 14px; }}"
+        f"QPushButton:hover {{ background: {over}; }}")
+    # Later, because the click rebuilds the row this button is in.
+    b.clicked.connect(lambda: QTimer.singleShot(0, action))
+    return b
+
+
+class _Rows(QWidget):
+    """What the bar and the page share: the buttons for a comic."""
 
     read_requested = pyqtSignal(str)
     drop_requested = pyqtSignal(list)
-    ROW = 44
 
     def __init__(self, translator: Translator, parent=None):
         super().__init__(parent)
         self._translator = translator
-        self.setObjectName("TranslateBar")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        self._scroll = QScrollArea()
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        outer.addWidget(self._scroll)
         self._shown = None
-        translator.changed.connect(self.refresh)
-        self.refresh()
 
     def apply_theme(self) -> None:
         self._shown = None
         self.refresh()
 
+    def _jobs(self, state: str) -> list[dict]:
+        return [j for j in self._translator.jobs if j["state"] == state]
+
+    def _buttons(self, job: dict) -> list[QPushButton]:
+        t = self._translator
+        if job["state"] == "ready":
+            return [_button("Read", lambda: self.read_requested.emit(job["file"]), True),
+                    _button("Keep both", lambda: t.forget(job)),
+                    _button("Keep only English", lambda: self.drop_requested.emit([job]))]
+        if job["state"] == "failed":
+            return [_button("Try again", lambda: t.start([job["comic"]]) or t.forget(job)),
+                    _button("Close", lambda: t.forget(job))]
+        if job["state"] == "waiting" and not job.get("page"):
+            return [_button("Cancel", lambda: t.cancel(job))]
+        return []
+
+    def _all_buttons(self, ready: list[dict]) -> list[QPushButton]:
+        t = self._translator
+        return [_button("Keep both for all", lambda: [t.forget(j) for j in ready]),
+                _button("Keep only English for all", lambda: self.drop_requested.emit(ready))]
+
+
+class TranslateBar(_Rows):
+    """Below the library: how far the translator is, and the choice when a comic is done."""
+
+    queue_requested = pyqtSignal()
+    ROW = 44
+
+    def __init__(self, translator: Translator, parent=None):
+        super().__init__(translator, parent)
+        self.setObjectName("TranslateBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._off = False
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self._line = _Progress(3)
+        outer.addWidget(self._line)
+        self._body = QWidget()
+        outer.addWidget(self._body)
+        translator.changed.connect(self.refresh)
+        self.refresh()
+
+    def set_off(self, off: bool) -> None:
+        """Hidden while the page with the whole queue is open."""
+        self._off = off
+        self.refresh()
+
     def refresh(self) -> None:
         t = self._translator
-        order = {"ready": 0, "failed": 1}
-        jobs = sorted(t.jobs, key=lambda j: (order.get(j["state"], 3), not j.get("page")))
-        now = [(t.describe(j), j["state"], bool(j.get("page"))) for j in jobs]
+        todo, ready, failed = t.queue(), self._jobs("ready"), self._jobs("failed")
+        rows = []
+        if todo:
+            first, more = todo[0], len(todo) - 1
+            text = (f"Translating {first['title']}, page {first['page']} of {first['pages']}" if first["page"]
+                    else t.describe(first["job"]) if first["job"] else f"{first['title']} is waiting to be translated")
+            if more:
+                text += f". {more} more waiting"
+            text += f", {_about(todo[-1]['ends'])} left"
+            rows.append((text, None))
+        done = ready + failed
+        if len(done) == 1:
+            rows.append((t.describe(done[0]), done[0]))
+        elif len(ready) > 1:
+            rows.append((f"{len(ready)} comics are ready in English.", ready))
+        elif done:
+            rows.append((f"{len(ready)} ready in English, {len(failed)} not translated." if ready
+                         else f"{len(failed)} comics were not translated.", []))
+        self.setVisible(bool(rows) and not self._off)
+        now = [text for text, _ in rows], bool(todo) and todo[0]["page"]
         if now == self._shown:
             return
         self._shown = now
-        self.setVisible(bool(jobs))
         c = themes.active()
         self.setStyleSheet(f"#TranslateBar {{ background: {c['reader_bar_bg']}; }}")
-        page = QWidget()
-        page.setStyleSheet("background: transparent;")
-        rows = QVBoxLayout(page)
-        rows.setContentsMargins(24, 0, 16, 0)
-        rows.setSpacing(0)
-        ready = [j for j in jobs if j["state"] == "ready"]
-        if len(ready) > 1:
-            rows.addLayout(self._row(f"{len(ready)} comics are ready in English.", [
-                ("Keep both for all", lambda: [t.forget(j) for j in ready], False),
-                ("Keep only English for all", lambda: self.drop_requested.emit(ready), False)]))
-        for job in jobs:
-            rows.addLayout(self._row(t.describe(job), self._buttons(job)))
-        self._scroll.setWidget(page)
-        self.setFixedHeight(self.ROW * min(3, len(jobs) + (len(ready) > 1)))
+        self._line.setVisible(bool(todo))
+        if todo:
+            self._line.set_part((todo[0]["page"] - 1) / max(1, todo[0]["pages"]) if todo[0]["page"] else 0)
+        body = QWidget()
+        body.setStyleSheet("background: transparent;")
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(24, 0, 16, 0)
+        layout.setSpacing(0)
+        for text, what in rows:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            label = _label(text)
+            label.setFixedHeight(self.ROW)
+            label.setToolTip(text)
+            row.addWidget(label, 1)
+            if isinstance(what, dict):
+                buttons = self._buttons(what)
+            elif what:
+                buttons = self._all_buttons(what)
+            else:
+                buttons = []
+            for b in buttons:
+                row.addWidget(b)
+            if what is None or isinstance(what, list):
+                row.addWidget(_button("Show all", self.queue_requested.emit))
+            layout.addLayout(row)
+        self.layout().replaceWidget(self._body, body)
+        self._body.hide()
+        self._body.deleteLater()
+        self._body = body
+        self.setFixedHeight(self.ROW * max(1, len(rows)) + (3 if todo else 0))
 
-    def _buttons(self, job: dict) -> list:
-        t = self._translator
-        if job["state"] == "ready":
-            return [("Read", lambda: self.read_requested.emit(job["file"]), True),
-                    ("Keep both", lambda: t.forget(job), False),
-                    ("Keep only English", lambda: self.drop_requested.emit([job]), False)]
-        if job["state"] == "failed":
-            return [("Try again", lambda: t.start([job["comic"]]) or t.forget(job), False),
-                    ("Close", lambda: t.forget(job), False)]
-        if job["state"] == "waiting" and not job.get("page"):
-            return [("Cancel", lambda: t.cancel(job), False)]
-        return []
 
-    def _row(self, text: str, buttons: list) -> QHBoxLayout:
-        c = themes.active()
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        label = QLabel()
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setText(text)
-        label.setToolTip(text)
-        label.setFont(themes.ui_font(14))
-        label.setFixedHeight(self.ROW)
-        label.setMinimumWidth(40)
-        label.setStyleSheet(f"color: {c['text']}; background: transparent;")
-        row.addWidget(label, 1)
-        for words, action, main in buttons:
-            b = QPushButton(words)
-            b.setFont(themes.ui_font(13))
-            b.setFixedHeight(30)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            if "only English" in words:
-                b.setToolTip("The original goes to the Recycle Bin")
-            back = c["accent"] if main else "rgba(128,128,128,0.22)"
-            over = c["accent_dark"] if main else "rgba(128,128,128,0.42)"
-            b.setStyleSheet(
-                f"QPushButton {{ background: {back}; color: {'#ffffff' if main else c['text']};"
-                f" border: none; border-radius: 2px; padding: 0 14px; }}"
-                f"QPushButton:hover {{ background: {over}; }}")
-            # Later, because the click rebuilds the row this button is in.
-            b.clicked.connect(lambda _=False, a=action: QTimer.singleShot(0, a))
+class TranslationsPage(_Rows):
+    """The whole queue: what is being translated, what comes next, and how long it takes."""
+
+    ROW = 76
+
+    def __init__(self, translator: Translator, library: Library, parent=None):
+        super().__init__(translator, parent)
+        self._library = library
+        self.setStyleSheet("background: transparent;")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._body = QWidget()
+        outer.addWidget(self._body)
+        outer.addStretch(1)
+        translator.changed.connect(self.refresh)
+        self.refresh()
+
+    def _cover(self, comic_id: int | None) -> QLabel:
+        pic = QLabel()
+        pic.setFixedSize(40, 58)
+        pic.setStyleSheet("background: rgba(128,128,128,0.22);")
+        comic = self._library.get_comic_by_id(comic_id) if comic_id is not None else None
+        pixmap = QPixmap(comic.cover_path) if comic and comic.cover_path else QPixmap()
+        if not pixmap.isNull():
+            dpr = self.devicePixelRatioF()
+            pixmap = pixmap.scaled(round(40 * dpr), round(58 * dpr),
+                                   Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                   Qt.TransformationMode.SmoothTransformation)
+            pixmap = pixmap.copy((pixmap.width() - round(40 * dpr)) // 2, 0, round(40 * dpr), round(58 * dpr))
+            pixmap.setDevicePixelRatio(dpr)
+            pic.setPixmap(pixmap)
+        return pic
+
+    def _row(self, layout, comic_id, title, note, buttons, part=None) -> None:
+        holder = QWidget()
+        holder.setFixedHeight(self.ROW)
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(16)
+        row.addWidget(self._cover(comic_id))
+        words = QVBoxLayout()
+        words.setSpacing(4)
+        words.addStretch(1)
+        name = _label(title, 15, 600)
+        name.setToolTip(title)
+        words.addWidget(name)
+        under = _label(note, 13, soft=True)
+        under.setToolTip(note)
+        words.addWidget(under)
+        if part is not None:
+            line = _Progress(4)
+            line.set_part(part)
+            words.addSpacing(4)
+            words.addWidget(line)
+        words.addStretch(1)
+        row.addLayout(words, 1)
+        for b in buttons:
             row.addWidget(b)
-        return row
+        layout.addWidget(holder)
+
+    def refresh(self) -> None:
+        t = self._translator
+        todo, ready, failed = t.queue(), self._jobs("ready"), self._jobs("failed")
+        asleep = bool(todo) and not _running()
+        now = ([(r["name"], r["page"], r["pages"], r["job"] and r["job"]["state"], round(r["ends"] / 60)) for r in todo],
+               [j["name"] for j in ready], [j["name"] for j in failed], asleep, int(time.time() / 60))
+        if now == self._shown:
+            return
+        self._shown = now
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        def heading(text, buttons=()):
+            layout.addSpacing(20 if layout.count() else 0)
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            row.addWidget(_label(text, 18, 600), 1)
+            for b in buttons:
+                row.addWidget(b)
+            layout.addLayout(row)
+            layout.addSpacing(8)
+
+        if ready:
+            heading("Ready in English", self._all_buttons(ready) if len(ready) > 1 else ())
+            for j in ready:
+                note = "A few pages could not be translated" if j.get("partial") else "Do you want to keep the original too?"
+                self._row(layout, j["english"], j["title"], note, self._buttons(j))
+        if todo:
+            pages = sum(max(1, r["pages"] - max(0, r["page"] - 1)) for r in todo)
+            heading(f"To translate: {len(todo)} {'comic' if len(todo) == 1 else 'comics'}, "
+                    f"{pages:,} {'page' if pages == 1 else 'pages'}, {_about(todo[-1]['ends'])}")
+            if asleep:
+                layout.addWidget(_label("Manga Drop is not running, so nothing is being translated right now.", 14))
+                layout.addWidget(_button("Start it", _start_manga_drop), 0, Qt.AlignmentFlag.AlignLeft)
+                layout.addSpacing(8)
+            for r in todo:
+                job, comic = r["job"], r["job"]["comic"] if r["job"] else None
+                if r["page"]:
+                    note = f"Page {r['page']} of {r['pages']}, {_about(r['seconds'])} left, {_clock(r['ends'])}"
+                    part = (r["page"] - 1) / max(1, r["pages"])
+                else:
+                    count = f"{r['pages']} {'page' if r['pages'] == 1 else 'pages'}" if r["pages"] else "Pages not known"
+                    note = f"{count}, {_about(r['seconds'])}" + ("" if asleep else f", {_clock(r['ends'])}")
+                    part = None
+                self._row(layout, comic, r["title"], note, self._buttons(job) if job else [], part)
+        if failed:
+            heading("Not translated")
+            for j in failed:
+                self._row(layout, j["comic"], j["title"], j.get("why", ""), self._buttons(j))
+        if not (todo or ready or failed):
+            layout.addWidget(_label("Nothing to translate right now.", 18, 600))
+            layout.addSpacing(8)
+            layout.addWidget(_label("Right-click a comic and choose Translate to English, "
+                                    "or press Translate while you read it."))
+        self.layout().replaceWidget(self._body, body)
+        self._body.hide()
+        self._body.deleteLater()
+        self._body = body

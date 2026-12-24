@@ -348,11 +348,11 @@ class _ReaderBar(QWidget):
                     self._page_mode_btn, self._manga_btn):
             btn.setVisible(visible)
 
-    def set_translate(self, state: str) -> None:
+    def set_translate(self, state: str, progress: str = "") -> None:
         """'' hides the button, 'can' offers it, 'busy' says it is under way."""
         self._translate_btn.setVisible(bool(state))
         self._translate_btn.set_on(state == "busy")
-        self._translate_btn.set_words("Translating" if state == "busy" else "Translate")
+        self._translate_btn.set_words(f"Translating{progress}" if state == "busy" else "Translate")
 
     @staticmethod
     def _btn_global_pos(btn: QPushButton) -> QPoint:
@@ -638,6 +638,7 @@ class _Sidebar(QWidget):
     currently_reading_clicked = pyqtSignal()
     bookmarks_clicked = pyqtSignal()
     tags_clicked = pyqtSignal()
+    translations_clicked = pyqtSignal()
     search_changed = pyqtSignal(str)
     search_closed = pyqtSignal()
     settings_clicked = pyqtSignal()
@@ -707,6 +708,11 @@ class _Sidebar(QWidget):
         self._btn_tags.clicked.connect(self._on_tags)
         panel_layout.addWidget(self._btn_tags)
 
+        self._btn_translations = self._make_item("", "Translations", kind="translate")
+        self._btn_translations.clicked.connect(self._on_translations)
+        self._btn_translations.hide()  # shown when Manga Drop is installed
+        panel_layout.addWidget(self._btn_translations)
+
         self._btn_search = self._make_item("", "Search", kind="search")
         self._btn_search.clicked.connect(self._on_search)
         panel_layout.addWidget(self._btn_search)
@@ -739,7 +745,7 @@ class _Sidebar(QWidget):
         self._top_buttons = [self._btn_hamburger]
         self._panel_buttons = [
             self._btn_home, self._btn_reading, self._btn_bookmarks, self._btn_tags,
-            self._btn_search,
+            self._btn_translations, self._btn_search,
         ]
         self._panel_buttons.append(self._btn_fullscreen)
         self._panel_buttons.append(self._btn_settings)
@@ -839,6 +845,11 @@ class _Sidebar(QWidget):
         self.set_active("tags")
         self.tags_clicked.emit()
 
+    def _on_translations(self):
+        self._close_search_input()
+        self.set_active("translations")
+        self.translations_clicked.emit()
+
     def _on_search(self):
         self._search_active = True
         self.set_expanded(True)
@@ -893,6 +904,7 @@ class _Sidebar(QWidget):
             id(self._btn_reading): "currently_reading",
             id(self._btn_bookmarks): "bookmarks",
             id(self._btn_tags): "tags",
+            id(self._btn_translations): "translations",
             id(self._btn_search): "search",
             id(self._btn_settings): "settings",
         }
@@ -1127,6 +1139,7 @@ class MainWindow(QMainWindow):
         )
         self._sidebar.bookmarks_clicked.connect(self._show_bookmarks)
         self._sidebar.tags_clicked.connect(self._show_tags)
+        self._sidebar.translations_clicked.connect(self._show_translations)
         self._bookshelf.fill_more_menu = self._fill_more_menu
         self._sidebar.search_changed.connect(self._bookshelf.search)
         self._sidebar.search_closed.connect(self._bookshelf.clear_search)
@@ -1201,6 +1214,7 @@ class MainWindow(QMainWindow):
         self._bookshelf.export_shelf_requested.connect(self.export_shelf)
         self._bookshelf.folder_rescan_requested.connect(self.rescan_folder)
         self._bookshelf.translator.changed.connect(self._sync_translate_button)
+        self._sidebar._btn_translations.setVisible(self._bookshelf.translator.available)
         self._bookshelf.comics_delete_requested.connect(self._prepare_comics_for_deletion)
         self.viewer.page_forward.connect(self.next_page)
         self.viewer.page_back.connect(self.prev_page)
@@ -1251,11 +1265,13 @@ class MainWindow(QMainWindow):
     def _sync_translate_button(self) -> None:
         translator, comic_id = self._bookshelf.translator, self._current_comic_id
         comic = self._library.get_comic_by_id(comic_id) if comic_id is not None else None
-        state = ""
+        state = progress = ""
         if comic and translator.available and can_translate(comic.file_path):
             job = translator.job_for(comic_id)
             state = "can" if not job else "" if job["state"] == "ready" else "busy"
-        self._reader_bar.set_translate(state)
+            if job and job.get("page"):
+                progress = f" {round(100 * (job['page'] - 1) / job['of'])}%"
+        self._reader_bar.set_translate(state, progress)
 
     def _translate_current(self) -> None:
         if self._current_comic_id is not None:
@@ -2120,6 +2136,8 @@ class MainWindow(QMainWindow):
             self._sidebar.set_active("currently_reading")
         elif self._bookshelf._bookmarks_mode:
             self._sidebar.set_active("bookmarks")
+        elif self._bookshelf._queue_mode:
+            self._sidebar.set_active("translations")
         elif self._bookshelf._tags_mode:
             self._sidebar.set_active("tags")
         elif (
@@ -3139,6 +3157,11 @@ class MainWindow(QMainWindow):
         if self._settings_view.isVisible():
             self._close_settings()
         self._bookshelf.show_bookmarks()
+
+    def _show_translations(self) -> None:
+        if self._settings_view.isVisible():
+            self._close_settings()
+        self._bookshelf.show_translations()
 
     def _show_tags(self) -> None:
         if self._settings_view.isVisible():
