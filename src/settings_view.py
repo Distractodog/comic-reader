@@ -54,7 +54,7 @@ class _SettingsPanel(QWidget):
         self._dividers: list[QFrame] = []
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(40, 32, 40, 40)
+        outer.setContentsMargins(24, 24, 24, 40)
         outer.setSpacing(18)
 
         self._heading = QLabel(title)
@@ -575,7 +575,7 @@ class SettingsView(QWidget):
         header_layout.setSpacing(10)
 
         self._title = QLabel("Settings")
-        title_font = themes.ui_font(15, QFont.Weight.Bold)
+        title_font = themes.ui_font(16, QFont.Weight.Bold)
         self._title.setFont(title_font)
 
         header_layout.addWidget(self._title)

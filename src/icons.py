@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import math
+import sys
+from functools import lru_cache
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen
 
 
 def _line(p, x1, y1, x2, y2):
@@ -243,8 +245,39 @@ _DRAW = {
 }
 
 
+# Windows brings an icon font of its own, the one Cover uses.
+_GLYPHS = {
+    "home": 0xE80F, "settings": 0xE713, "search": 0xE721, "more": 0xE712, "back": 0xE72B,
+    "hamburger": 0xE700, "menu": 0xE700, "sort": 0xE8CB, "filter": 0xE71C, "close": 0xE711,
+    "favorite": 0xE734, "favorite_on": 0xE735, "next": 0xE893, "previous": 0xE892,
+    "fullscreen": 0xE740, "window": 0xE73F, "select_all": 0xE8B3,
+}
+
+
+@lru_cache(maxsize=None)
+def _glyph_font() -> str:
+    name = "Segoe MDL2 Assets"
+    return name if sys.platform == "win32" and name in QFontDatabase.families() else ""
+
+
+def _draw_glyph(painter: QPainter, kind: str, cx: float, cy: float, color, size: float) -> bool:
+    if kind not in _GLYPHS or not _glyph_font():
+        return False
+    painter.save()
+    font = QFont(_glyph_font())
+    font.setPixelSize(max(10, round(size * 16 / 18)))       # 18 is a 16 px icon of Cover
+    painter.setFont(font)
+    painter.setPen(QColor(color))
+    painter.drawText(QRectF(cx - size, cy - size, 2 * size, 2 * size),
+                     int(Qt.AlignmentFlag.AlignCenter), chr(_GLYPHS[kind]))
+    painter.restore()
+    return True
+
+
 def draw(painter: QPainter, kind: str, cx: float, cy: float, color, size: float = 18.0) -> bool:
     """Draw an icon centred on (cx, cy). Returns False for an unknown name."""
+    if _draw_glyph(painter, kind, cx, cy, color, size):
+        return True
     filled = kind.endswith("_on")
     fn = _DRAW.get(kind.removesuffix("_on"))
     if fn is None:
