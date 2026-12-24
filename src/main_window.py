@@ -517,7 +517,7 @@ from epub_book import EpubBook, is_text_epub
 from keybindings import ACTIONS, KeybindingDialog, KeybindingManager
 from library import Library, ReadingSettings, Shelf
 from translating import can_translate
-from library_scanner import SCANNABLE_EXTENSIONS, LibraryScanner
+from library_scanner import SCANNABLE_EXTENSIONS, CoverMender, LibraryScanner
 from long_paths import on_disk
 from preloader import PageCache, PagePreloader
 from settings_view import SettingsView
@@ -1292,6 +1292,17 @@ class MainWindow(QMainWindow):
         self._library_watch.setInterval(2000)
         self._library_watch.timeout.connect(self._check_library_changes)
         self._library_watch.start()
+
+        self._cover_mender = CoverMender(self._library, self)
+        self._cover_mender.mended.connect(self._show_mended_covers)
+        self._mend_timer = QTimer(self, singleShot=True, interval=1500)
+        self._mend_timer.timeout.connect(self._cover_mender.start)
+        self._mend_timer.start()
+
+    def _show_mended_covers(self) -> None:
+        if self._stack.currentIndex() == 0 and not self._bookshelf.is_busy():
+            self._library_version = self._library.data_version()
+            self._bookshelf.refresh_in_place()
 
     def _sync_translate_button(self) -> None:
         translator, comic_id = self._bookshelf.translator, self._current_comic_id
@@ -2864,8 +2875,8 @@ class MainWindow(QMainWindow):
         return ReadingSettings(
             reading_mode="webtoon" if self._webtoon_mode else "single",
             spread=self._spread_mode,
-            fit_mode=self._FIT_MODE_STR.get(self.viewer.fit_mode, "page"),
-            zoom=self.viewer.zoom_factor,
+            fit_mode=self._FIT_MODE_STR.get(self.viewer.base_fit, "page"),
+            zoom=1.0,
         )
 
     def _persist_reading_settings(self) -> None:
@@ -3392,6 +3403,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._library_watch.stop()
+        self._mend_timer.stop()
+        self._cover_mender.requestInterruption()
+        self._cover_mender.wait()
         self._bookshelf.translator.stop()
         self._bookshelf.helper.stop()
         self._stop_preloader()

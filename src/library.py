@@ -1290,7 +1290,7 @@ class Library:
         rows = self._conn.execute(
             "SELECT folder_path, cover_path FROM folder_covers"
         ).fetchall()
-        return {r["folder_path"]: r["cover_path"] for r in rows}
+        return {r["folder_path"]: r["cover_path"] for r in rows if os.path.isfile(r["cover_path"])}
 
     def get_folder_cover(self, folder_path: str) -> str | None:
         row = self._conn.execute(

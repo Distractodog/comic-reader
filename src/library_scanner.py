@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import time
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 from archive_handler import open_comic
 from comicinfo import parse_comicinfo
@@ -66,6 +67,39 @@ class ScanResult:
     skipped: int = 0
     errors: list[tuple[str, str]] = field(default_factory=list)
     cancelled: bool = False
+
+
+class CoverMender(QThread):
+    """Makes covers again whose picture is gone, so tiles never stay empty."""
+    mended = pyqtSignal()
+
+    def __init__(self, library: Library, parent=None):
+        super().__init__(parent)
+        self._library = library
+
+    def run(self) -> None:
+        shown_at, made = time.monotonic(), 0
+        for comic in self._library.get_all_comics():
+            if self.isInterruptionRequested():
+                return
+            if comic.cover_path and Path(comic.cover_path).is_file():
+                continue
+            path = Path(comic.file_path)
+            try:
+                if not Path(on_disk(path)).exists() or _cloud_only(path):
+                    continue
+                book = path.suffix.lower() == ".epub"
+                cover = _write_cover(path, comic.id, _probe(path)[2] if book else None)
+            except Exception:
+                continue
+            if cover:
+                self._library.set_cover_path(comic.id, cover)
+                made += 1
+            if made and time.monotonic() - shown_at > 2:
+                shown_at, made = time.monotonic(), 0
+                self.mended.emit()
+        if made:
+            self.mended.emit()
 
 
 class LibraryScanner(QObject):
@@ -147,7 +181,7 @@ class LibraryScanner(QObject):
                         meta = enrich_series_metadata(str(path), meta)
                     except Exception:
                         continue
-                    if existing.cover_path is None and not existing.cover_override:
+                    if not (existing.cover_path and Path(existing.cover_path).is_file()):
                         cover = _write_cover(path, existing.id, cover_bytes)
                         if cover:
                             self._library.set_cover_path(existing.id, cover)
