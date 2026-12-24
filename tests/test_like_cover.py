@@ -4,11 +4,15 @@ import unittest
 from pathlib import Path
 
 import test_tags_and_mcp as base
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QScrollArea, QWidget
 import bookshelf
 import motion
 from main_window import MainWindow
+from scroll_bar import OverlayScrollBar
+from smooth_scroll import SmoothWheelScroller
 
 setUpModule = base.setUpModule
 LEFT = Qt.MouseButton.LeftButton
@@ -195,6 +199,60 @@ class LikeCover(unittest.TestCase):
         w._on_escape()
         base.spin(0.25)
         self.assertEqual(w._sidebar._panel_w, 48)
+
+    def test_a_click_beside_the_open_rail_only_closes_it(self):
+        self.enter()
+        base.spin(1.0)
+        w, tile, opened = self.w, self.shelf._ordered_tiles[1], []
+        self.shelf.comic_opened.disconnect()
+        self.shelf.comic_opened.connect(opened.append)
+        w._sidebar.toggle_expanded()
+        base.spin(0.45)
+        at = tile.mapTo(w, QPoint(170, 100))
+        QTest.mouseClick(w.windowHandle(), LEFT, pos=at)
+        base.spin(0.3)
+        self.assertEqual((w._sidebar.is_open(), opened), (False, []))
+        QTest.mouseClick(w.windowHandle(), LEFT, pos=at)
+        self.assertEqual(len(opened), 1)
+
+    def test_three_key_steps_reach_the_end_of_a_page(self):
+        area = self.long_page(1351)
+        glide = SmoothWheelScroller(area)
+        for _ in range(3):
+            self.assertTrue(glide.step(1))
+            base.spin(motion.KEY_MS / 1000 + 0.1)
+        self.assertEqual(area.verticalScrollBar().value(), 1351)
+        self.assertFalse(glide.step(1))
+
+    def test_the_scroll_line(self):
+        area = self.long_page(2000)
+        SmoothWheelScroller(area)
+        line, bar = OverlayScrollBar(area), area.verticalScrollBar()
+        base.spin(0.1)
+        bar.setValue(300)
+        base.spin(0.05)
+        ground, y = area.grab().toImage(), int(line.thumb().center().y())
+        self.assertNotEqual(ground.pixelColor(397, y), ground.pixelColor(390, y))
+        turn = QWheelEvent(QPointF(8, 200), QPointF(8, 200), QPoint(), QPoint(0, -120), Qt.MouseButton.NoButton,
+                           Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(line, turn)
+        base.spin(0.4)
+        self.assertEqual(bar.value(), 380)
+        QTest.mouseClick(line, LEFT, pos=QPoint(8, line.height() - 4))
+        self.assertEqual(bar.value(), 380 + bar.pageStep())
+
+    def long_page(self, hidden):
+        area, page = QScrollArea(), QWidget()
+        area.setFrameShape(QScrollArea.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page.setFixedSize(300, 400 + hidden)
+        area.setWidget(page)
+        area.resize(400, 400)
+        area.show()
+        self.addCleanup(area.close)
+        base.spin(0.1)
+        return area
 
 
 if __name__ == "__main__":

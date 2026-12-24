@@ -1579,7 +1579,8 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, event) -> bool:
         if event.type() == QEvent.Type.MouseButtonPress:
-            self._collapse_sidebar_if_click_outside(event)
+            if self._collapse_sidebar_if_click_outside(obj, event):
+                return True         # the click only closes the menu
         elif event.type() == QEvent.Type.Show and isinstance(obj, QDialog):
             themes.dress_window(obj)
         if obj is getattr(self, "_sidebar_host", None) and event.type() == QEvent.Type.Resize:
@@ -1633,18 +1634,21 @@ class MainWindow(QMainWindow):
                     self._last_right_key_ms = None
         return super().eventFilter(obj, event)
 
-    def _collapse_sidebar_if_click_outside(self, event) -> None:
+    def _collapse_sidebar_if_click_outside(self, obj, event) -> bool:
+        """True when the menu was closed by a click on the page beside it."""
         sidebar = getattr(self, "_sidebar", None)
         if sidebar is None or not sidebar.isVisible() or not sidebar.is_open():
-            return
+            return False
         try:
             global_pos = event.globalPosition().toPoint()
         except AttributeError:
             global_pos = event.globalPos()
         local_pos = sidebar.mapFromGlobal(global_pos)
         if sidebar.visibleRegion().contains(local_pos):
-            return
+            return False
         sidebar.collapse()
+        ours = obj is self.windowHandle() or (isinstance(obj, QWidget) and obj.window() is self)
+        return ours and self._sidebar_host.rect().contains(self._sidebar_host.mapFromGlobal(global_pos))
 
     def _build_menus(self):
         kb = self._kb

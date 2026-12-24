@@ -10,6 +10,8 @@ own momentum. Wheel with a modifier and sideways scrolling pass through too.
 
 from __future__ import annotations
 
+import math
+
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, Qt, QVariantAnimation
 from PyQt6.QtWidgets import QAbstractScrollArea
 
@@ -71,7 +73,8 @@ class SmoothWheelScroller(QObject):
         length = self._bar.maximum() - self._bar.minimum()
         if length <= 0:
             return False
-        return self.glide_by(direction * length * motion.KEY_SHARE, motion.KEY_MS,
+        # Rounded up, or the last pixel would need a press of its own.
+        return self.glide_by(direction * math.ceil(length * motion.KEY_SHARE), motion.KEY_MS,
                              QEasingCurve(QEasingCurve.Type.InOutCubic))
 
     def is_gliding(self) -> bool:

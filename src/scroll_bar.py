@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, QVariantAnimation
 from PyQt6.QtGui import QColor, QPainter, QPolygonF
-from PyQt6.QtWidgets import QAbstractScrollArea, QWidget
+from PyQt6.QtWidgets import QAbstractScrollArea, QApplication, QWidget
 
 import motion
 import themes
@@ -132,7 +132,7 @@ class OverlayScrollBar(QWidget):
         if thumb.top() <= y <= thumb.bottom():
             self._pull = y - thumb.top()
         elif y < _ARROW or y > self.height() - _ARROW:
-            bar.setValue(bar.value() + (48 if y > _ARROW else -48))
+            bar.setValue(bar.value() + (bar.pageStep() if y > _ARROW else -bar.pageStep()))
         else:
             bar.setValue(bar.value() + (bar.pageStep() if y > thumb.bottom() else -bar.pageStep()))
         self.update()
@@ -154,6 +154,9 @@ class OverlayScrollBar(QWidget):
         self.update()
         if not self.rect().contains(event.position().toPoint()):
             self.leaveEvent(event)
+
+    def wheelEvent(self, event):
+        QApplication.sendEvent(self._area.viewport(), event)    # scrolls the page as beside it
 
     def paintEvent(self, event):
         if self._shown <= 0:
