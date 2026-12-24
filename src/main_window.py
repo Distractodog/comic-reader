@@ -639,6 +639,8 @@ class _Sidebar(QWidget):
     bookmarks_clicked = pyqtSignal()
     tags_clicked = pyqtSignal()
     translations_clicked = pyqtSignal()
+    ask_clicked = pyqtSignal()
+    organize_clicked = pyqtSignal()
     search_changed = pyqtSignal(str)
     search_closed = pyqtSignal()
     settings_clicked = pyqtSignal()
@@ -708,6 +710,14 @@ class _Sidebar(QWidget):
         self._btn_tags.clicked.connect(self._on_tags)
         panel_layout.addWidget(self._btn_tags)
 
+        self._btn_ask = self._make_item("", "Ask", kind="ask")
+        self._btn_ask.clicked.connect(lambda: self._on_page("ask", self.ask_clicked))
+        self._btn_organize = self._make_item("", "Organize", kind="organize")
+        self._btn_organize.clicked.connect(lambda: self._on_page("organize", self.organize_clicked))
+        for button in (self._btn_ask, self._btn_organize):
+            button.hide()  # shown when the part that answers is installed
+            panel_layout.addWidget(button)
+
         self._btn_translations = self._make_item("", "Translations", kind="translate")
         self._btn_translations.clicked.connect(self._on_translations)
         self._btn_translations.hide()  # shown when Manga Drop is installed
@@ -745,7 +755,7 @@ class _Sidebar(QWidget):
         self._top_buttons = [self._btn_hamburger]
         self._panel_buttons = [
             self._btn_home, self._btn_reading, self._btn_bookmarks, self._btn_tags,
-            self._btn_translations, self._btn_search,
+            self._btn_ask, self._btn_organize, self._btn_translations, self._btn_search,
         ]
         self._panel_buttons.append(self._btn_fullscreen)
         self._panel_buttons.append(self._btn_settings)
@@ -850,6 +860,11 @@ class _Sidebar(QWidget):
         self.set_active("translations")
         self.translations_clicked.emit()
 
+    def _on_page(self, key: str, clicked) -> None:
+        self._close_search_input()
+        self.set_active(key)
+        clicked.emit()
+
     def _on_search(self):
         self._search_active = True
         self.set_expanded(True)
@@ -905,6 +920,8 @@ class _Sidebar(QWidget):
             id(self._btn_bookmarks): "bookmarks",
             id(self._btn_tags): "tags",
             id(self._btn_translations): "translations",
+            id(self._btn_ask): "ask",
+            id(self._btn_organize): "organize",
             id(self._btn_search): "search",
             id(self._btn_settings): "settings",
         }
@@ -1140,6 +1157,8 @@ class MainWindow(QMainWindow):
         self._sidebar.bookmarks_clicked.connect(self._show_bookmarks)
         self._sidebar.tags_clicked.connect(self._show_tags)
         self._sidebar.translations_clicked.connect(self._show_translations)
+        self._sidebar.ask_clicked.connect(lambda: self._show_page("ask"))
+        self._sidebar.organize_clicked.connect(lambda: self._show_page("make"))
         self._bookshelf.fill_more_menu = self._fill_more_menu
         self._sidebar.search_changed.connect(self._bookshelf.search)
         self._sidebar.search_closed.connect(self._bookshelf.clear_search)
@@ -1215,6 +1234,8 @@ class MainWindow(QMainWindow):
         self._bookshelf.folder_rescan_requested.connect(self.rescan_folder)
         self._bookshelf.translator.changed.connect(self._sync_translate_button)
         self._sidebar._btn_translations.setVisible(self._bookshelf.translator.available)
+        for button in (self._sidebar._btn_ask, self._sidebar._btn_organize):
+            button.setVisible(self._bookshelf.helper.available)
         self._bookshelf.comics_delete_requested.connect(self._prepare_comics_for_deletion)
         self.viewer.page_forward.connect(self.next_page)
         self.viewer.page_back.connect(self.prev_page)
@@ -2131,8 +2152,11 @@ class MainWindow(QMainWindow):
             self._sidebar.set_active("currently_reading")
         elif self._bookshelf._bookmarks_mode:
             self._sidebar.set_active("bookmarks")
-        elif self._bookshelf._queue_mode:
-            self._sidebar.set_active("translations")
+        elif self._bookshelf._page:
+            page = self._bookshelf._page
+            page = self._bookshelf._found_from if page == "found" else page
+            self._sidebar.set_active({"read": "tags", "list": "tags", "make": "organize", "tidy": "organize",
+                                      "names": "organize"}.get(page, page))
         elif self._bookshelf._tags_mode:
             self._sidebar.set_active("tags")
         elif (
@@ -3153,6 +3177,11 @@ class MainWindow(QMainWindow):
             self._close_settings()
         self._bookshelf.show_bookmarks()
 
+    def _show_page(self, key: str) -> None:
+        if self._settings_view.isVisible():
+            self._close_settings()
+        self._bookshelf.show_page(key)
+
     def _show_translations(self) -> None:
         if self._settings_view.isVisible():
             self._close_settings()
@@ -3345,6 +3374,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self._library_watch.stop()
         self._bookshelf.translator.stop()
+        self._bookshelf.helper.stop()
         self._stop_preloader()
         if self._scanner:
             self._scanner.cancel()

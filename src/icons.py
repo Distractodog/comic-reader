@@ -131,6 +131,18 @@ def _sort(p):
         _line(p, 11, y, x, y)
 
 
+def _ask(p):
+    _poly(p, (2, 3), (18, 3), (18, 14), (9, 14), (5, 17.8), (5, 14), (2, 14), close=True)
+    _line(p, 6, 7, 14, 7)
+    _line(p, 6, 10.2, 11.5, 10.2)
+
+
+def _organize(p):
+    _poly(p, (1.5, 16.5), (1.5, 3.5), (7.5, 3.5), (9.5, 6), (18.5, 6), (18.5, 16.5), close=True)
+    _line(p, 10, 8.6, 10, 13.8)
+    _line(p, 7.4, 11.2, 12.6, 11.2)
+
+
 def _translate(p):
     # A page in one language becoming a page in another.
     _poly(p, (1.5, 2), (11, 2), (11, 6))
@@ -147,7 +159,7 @@ _DRAW = {
     "bookmark": _bookmark, "tag": _tag, "search": _search, "fullscreen": _fullscreen,
     "settings": _settings, "back": _back, "select": _select, "filter": _filter,
     "more": _more, "favorite": _favorite, "done": _done, "fit": _fit,
-    "pages": _pages, "manga": _manga, "sort": _sort, "translate": _translate,
+    "pages": _pages, "manga": _manga, "sort": _sort, "translate": _translate, "ask": _ask, "organize": _organize,
 }
 
 

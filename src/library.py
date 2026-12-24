@@ -1064,6 +1064,36 @@ class Library:
                 (new_path, new_parent, new_parent, comic_id),
             )
 
+    def follow_renamed_files(self) -> int:
+        """Find files that got a new name in the same folder, so the comic keeps
+        its tags and place. Only when size and folder leave a single candidate."""
+        rows = self._conn.execute("SELECT id, file_path, file_size FROM comics").fetchall()
+        known = {os.path.normcase(r["file_path"]) for r in rows}
+        lost: dict[Path, list] = {}
+        for r in rows:
+            path = Path(r["file_path"])
+            if not path.exists() and path.parent.is_dir():
+                lost.setdefault(path.parent, []).append(r)
+        moved = 0
+        for folder, gone in lost.items():
+            new: dict[int, list[Path]] = {}
+            for p in folder.iterdir():
+                if p.is_file() and os.path.normcase(str(p)) not in known:
+                    new.setdefault(p.stat().st_size, []).append(p)
+            for r in gone:
+                same = [p for p in new.get(r["file_size"], ())
+                        if p.suffix.lower() == Path(r["file_path"]).suffix.lower()]
+                if len(same) > 1:  # equal sizes: the one that shares most of the name
+                    same.sort(key=lambda p: -len(os.path.commonprefix([p.name, Path(r["file_path"]).name])))
+                    first, second = (len(os.path.commonprefix([p.name, Path(r["file_path"]).name])) for p in same[:2])
+                    same = same[:1] if first > second else []
+                if same:
+                    new[r["file_size"]].remove(same[0])
+                    with self.transaction() as cur:
+                        cur.execute("UPDATE comics SET file_path = ? WHERE id = ?", (str(same[0]), r["id"]))
+                    moved += 1
+        return moved
+
     # ----- Hide / restore (remove from app without deleting from disk) -----
 
     def set_hidden(self, comic_id: int, hidden: bool = True) -> None:

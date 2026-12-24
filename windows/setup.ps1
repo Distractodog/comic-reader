@@ -9,6 +9,9 @@ $Venv      = Join-Path $Install "venv"
 $Python    = Join-Path $Venv "Scripts\python.exe"
 $PythonW   = Join-Path $Venv "Scripts\pythonw.exe"
 $Library   = Join-Path $env:APPDATA "ComicReader"
+$MangaPy   = Join-Path $env:LOCALAPPDATA "MangaDrop\venv\Scripts\python.exe"
+$Reading   = Join-Path $env:LOCALAPPDATA "ComicHelper"      # tag list and what was read, from when Comic Helper was a program of its own
+$OldLink   = Join-Path ([Environment]::GetFolderPath("Desktop")) "Comic Helper.lnk"
 $AppId     = "Dokusha.ComicReader"
 $Shortcuts = @(
     (Join-Path ([Environment]::GetFolderPath("Desktop")) "Dokusha.lnk"),
@@ -17,7 +20,7 @@ $Shortcuts = @(
 
 function Stop-Dokusha {
     Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe'" |
-        Where-Object { $_.ExecutablePath -like "$Install\*" -or $_.CommandLine -like "*$App*" } |
+        Where-Object { $_.ExecutablePath -like "$Install\*" -or $_.CommandLine -like "*$App*" -or $_.CommandLine -like "*-m comichelper*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 1      # let Windows release the files
 }
@@ -51,18 +54,22 @@ try {
             Write-Host "Your library, tags and reading progress were kept, in case you install it again. They are in:"
             Write-Host "  $Library"
         }
+        if (Test-Path $Reading) {
+            Write-Host "Your tag list and what was read from your comics are in:"
+            Write-Host "  $Reading"
+        }
         exit 0
     }
 
     Write-Host "Installing Dokusha..."
-    foreach ($need in "src\main.py", "tools\library_mcp.py", "requirements.txt") {
+    foreach ($need in "src\main.py", "helper\comichelper\__main__.py", "tools\library_mcp.py", "requirements.txt") {
         if (-not (Test-Path (Join-Path $PSScriptRoot $need))) { throw "Some files are missing. Right-click the zip, choose Extract All, and run Setup from the new folder" }
     }
     Stop-Dokusha
     New-Item -ItemType Directory -Force -Path $Install | Out-Null
     if (Test-Path $App) { Remove-Item $App -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $App | Out-Null
-    foreach ($part in "src", "tools", "requirements.txt") { Copy-Item (Join-Path $PSScriptRoot $part) $App -Recurse }
+    foreach ($part in "src", "tools", "helper", "requirements.txt") { Copy-Item (Join-Path $PSScriptRoot $part) $App -Recurse }
 
     if (-not (Test-Path $Python)) {
         & py -3.12 -m venv $Venv
@@ -94,9 +101,36 @@ try {
     $server = @{ mcpServers = @{ dokusha = @{ command = $Python; args = @((Join-Path $App "tools\library_mcp.py"), "--simple") } } }
     [IO.File]::WriteAllText((Join-Path $Install "mcp.json"), ($server | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
 
+    # Asking, reading and tagging use Manga Drop's Python. Dokusha works without them, so nothing here stops the setup.
+    $missing = ""
+    if (Test-Path $MangaPy) {
+        New-Item -ItemType Directory -Force -Path $Reading | Out-Null
+        Push-Location (Join-Path $App "helper")
+        $env:COMICHELPER_DATA = $Reading
+        $ErrorActionPreference = "Continue"
+        & $MangaPy -c "import comichelper.__main__"
+        $code = $LASTEXITCODE
+        if ($code -eq 0) {
+            Write-Host "Setting up reading. The first time downloads about 410 MB..."
+            & $MangaPy -m comichelper.reader --setup
+            if ($LASTEXITCODE -ne 0) { $missing = "it cannot read your comics yet. Check the internet and run Setup again" }
+        } else { $missing = "asking and tagging do not start. Take a picture of this window" }
+        $ErrorActionPreference = "Stop"
+        Pop-Location
+        # Comic Helper is part of Dokusha now. Only its program and icon go. The tag list and everything it read stay.
+        if ($code -eq 0) {
+            if (Test-Path (Join-Path $Reading "comichelper")) { Remove-Item (Join-Path $Reading "comichelper") -Recurse -Force }
+            Remove-Item $OldLink -Force -ErrorAction SilentlyContinue
+        }
+    } else { $missing = "asking, tagging and translating need Manga Drop. Install that first, then run this Setup again" }
+
     if (-not $NoStart) { Start-Process $Shortcuts[0] }
     Write-Host ""
     Write-Host "All done. Next time, use the Dokusha icon on your Desktop."
+    if ($missing) {
+        Write-Host ""
+        Write-Host "One thing is missing: $missing. Everything else works."
+    }
     exit 0
 } catch {
     Write-Host ""
