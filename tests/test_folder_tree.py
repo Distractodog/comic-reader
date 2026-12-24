@@ -82,9 +82,14 @@ class Tree(unittest.TestCase):
         self.shelf._show_comics(str(HOME / "Many"))
         self.assertEqual(self.shown()[0], "abc-0_-_[x]_y")
 
-    def test_empty_shelves_come_last(self):
-        self.lib.create_shelf("Aaa")
+    def test_empty_shelves_are_not_shown_unless_just_made(self):
+        new = self.lib.create_shelf("Aaa")
         self.addCleanup(lambda: [self.lib.delete_shelf(s.id) for s in self.lib.get_shelves() if s.name == "Aaa"])
+        self.shelf.refresh()
+        base.spin(0.6)
+        self.assertFalse([t for t in self.shelf._ordered_tiles if hasattr(t, "_shelf")])
+        self.shelf._fresh_shelves.add(new)
+        self.addCleanup(self.shelf._fresh_shelves.clear)
         self.shelf.refresh()
         base.spin(0.6)
         self.assertTrue(hasattr(self.shelf._ordered_tiles[-1], "_shelf"))

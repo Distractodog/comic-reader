@@ -1611,6 +1611,7 @@ class BookshelfView(QWidget):
         self._top_row_color = QColor("#171212")
 
         self._selected_ids: set[int] = set()
+        self._fresh_shelves: set[int] = set()    # made since Dokusha was opened
         self._selected_folder_paths: set[str] = set()
         self._selected_shelf_ids: set[int] = set()
         self._selection_mode: bool = False
@@ -1999,7 +2000,7 @@ class BookshelfView(QWidget):
     def _create_shelf(self) -> None:
         name, ok = QInputDialog.getText(self, "New Bookshelf", "Bookshelf name:")
         if ok and name.strip():
-            self._library.create_shelf(name.strip())
+            self._fresh_shelves.add(self._library.create_shelf(name.strip()))
             self._nav_transition(self._repopulate)
             self.shelf_changed.emit()
 
@@ -2101,13 +2102,15 @@ class BookshelfView(QWidget):
 
     def _home_items(self, shelves: list[Shelf]) -> list:
         """The Library page: the bookshelves, then the folders and the comics that
-        lie loose beside them, as they are on the disk. Empty bookshelves come last."""
+        lie loose beside them, as they are on the disk. An empty bookshelf is
+        shown only until Dokusha closes, if it was made just now (it comes last)."""
         home = self._library.home_folder()
         loose = [] if home is None else self._filter_comics(
             self._library.get_unsorted_comics_in_folder(home, sort_by=self._sort_by, order=self._sort_order))
-        empty = [s for s in shelves if not self._library.get_comics_in_shelf(s.id)]
-        items = (self._sort_tile_items([s for s in shelves if s not in empty])
-                 + self._with_folders(self._home_folder_items(), loose) + self._sort_tile_items(empty))
+        filled = [s for s in shelves if self._library.get_comics_in_shelf(s.id)]
+        fresh = [s for s in shelves if s.id in self._fresh_shelves and s not in filled]
+        items = (self._sort_tile_items(filled) + self._with_folders(self._home_folder_items(), loose)
+                 + self._sort_tile_items(fresh))
         return self._apply_custom_sort_items(items) if self._sort_by == "custom" else items
 
     def _folder_sort_settings_key(self, folder_path: str) -> str:
