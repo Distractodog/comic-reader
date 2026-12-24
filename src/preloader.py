@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import io
+import os
+import tempfile
 import threading
 import time
 from collections import OrderedDict
 
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QThread
-from PyQt6.QtGui import QImage, QImageReader
+from PIL import Image
+from PyQt6.QtCore import QThread
+from PyQt6.QtGui import QImage
 
 _PRELOAD_OFFSETS = [1, 2, -1, 3, 4, 5, -2]
 _CACHE_MAX = 20
@@ -29,27 +33,31 @@ def _offsets_for_radius(radius: int) -> list[int]:
     return offsets
 
 
-def _reader_for(data: bytes) -> tuple[QImageReader, QBuffer]:
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-    return QImageReader(buffer), buffer
-
-
 def decode(data: bytes) -> QImage:
-    """Decode a page. Unlike QImage.loadFromData, this lets the window carry on
-    meanwhile when it runs in a background thread."""
-    reader, _buffer = _reader_for(data)
-    image = reader.read()
+    """Decode a page. In a background thread the window carries on meanwhile.
+
+    That needs Qt to read a plain file. Qt lets other threads run while it decodes,
+    and reading through a buffer made in Python can then lock both threads for good;
+    QImage.fromData is safe but stops the window for as long as it takes."""
+    if threading.current_thread() is threading.main_thread():
+        image = QImage.fromData(data)
+    else:
+        handle, name = tempfile.mkstemp(prefix="dokusha-")
+        try:
+            with os.fdopen(handle, "wb") as page:
+                page.write(data)
+            image = QImage(name)
+        finally:
+            os.unlink(name)
     if not image.isNull() and not image.hasAlphaChannel():
         image = image.convertToFormat(QImage.Format.Format_RGB32)   # what the screen uses
     return image
 
 
-def page_size(data: bytes):
-    """A page's size, from the start of the file."""
-    reader, _buffer = _reader_for(data)
-    return reader.size()
+def page_size(data: bytes) -> tuple[int, int]:
+    """A page's width and height, from the start of the file."""
+    with Image.open(io.BytesIO(data)) as page:
+        return page.size
 
 
 class PageCache:
@@ -154,8 +162,8 @@ class PagePreloader(QThread):
                 continue
             began = time.monotonic()
             try:
-                size = page_size(self._reader.get_page_bytes(idx))
-                self._cache.wide[idx] = size.width() > size.height()
+                width, height = page_size(self._reader.get_page_bytes(idx))
+                self._cache.wide[idx] = width > height
             except Exception:
                 self._cache.wide[idx] = False
             if time.monotonic() - began > 0.1:
