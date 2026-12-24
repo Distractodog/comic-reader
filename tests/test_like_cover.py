@@ -155,6 +155,37 @@ class LikeCover(unittest.TestCase):
         self.assertEqual((w._current_page, bar.value()), (0, bar.maximum()))
         self.assertGreater(bar.maximum(), 0)
 
+    def test_two_pages_with_and_without_a_cover(self):
+        import prefs
+        w = self.w
+        w._open_comic_from_bookshelf(self.enter().file_path)
+        base.spin(1.0)
+        w._cache.wide.clear()
+        w._set_page_mode("double")
+        self.assertEqual([w._spread_start(p) for p in range(5)], [0, 0, 2, 2, 4])
+        w._set_page_mode("cover")
+        self.assertEqual([w._spread_start(p) for p in range(5)], [0, 1, 1, 3, 3])
+        self.assertTrue(prefs.get_bool(prefs.COVER_ALONE))
+
+    def test_image_settings(self):
+        import prefs
+        w = self.w
+        w._open_comic_from_bookshelf(self.enter().file_path)
+        base.spin(1.0)
+        w._show_image_settings()
+        panel = w._image_panel
+        self.assertTrue(w._page_tint.isHidden())
+        panel.brightness.setValue(10)
+        panel.choices["balanced"].setChecked(True)
+        self.assertEqual((w._page_tint.isHidden(), w._page_tint._level, w.viewer._quality), (False, 0.5, "balanced"))
+        panel.brightness.setValue(20)
+        panel.choices["best"].setChecked(True)
+        self.assertTrue(w._page_tint.isHidden())
+        panel.close()
+        w._back_to_library()
+        base.spin(0.3)
+        self.assertEqual(prefs.get_str(prefs.IMAGE_QUALITY), "best")
+
     def test_the_rail_opens_over_the_page(self):
         w = self.w
         x = w._content.x()

@@ -359,6 +359,8 @@ class _ReaderBar(QWidget):
     manga_requested = pyqtSignal()
     translate_requested = pyqtSignal()
     favorite_requested = pyqtSignal()
+    image_requested = pyqtSignal()
+    back_requested = pyqtSignal()
     HEIGHT = 50
 
     def __init__(self, parent=None):
@@ -377,12 +379,14 @@ class _ReaderBar(QWidget):
             layout.addWidget(btn)
             return btn
 
+        self._back_btn = tool("back", "", "Back", self.back_requested)
         self._menu_btn = tool("more", "", "More", self.menu_requested)
         self._translate_btn = tool("translate", "Translate", "Make an English copy", self.translate_requested)
         self._translate_btn.hide()
         layout.addStretch(1)
         self._bookmark_btn = tool("bookmark", "Bookmarks", "", self.bookmark_requested)
         self._favorite_btn = tool("favorite", "Favorite", "", self.favorite_requested)
+        self._image_btn = tool("image", "Image settings", "", self.image_requested)
         self._fit_btn = tool("fit_width", "Fit width", "Fit image", self.fit_requested)
         self._page_mode_btn = tool("page", "One page", "Page layout", self.page_mode_requested)
         self._manga_btn = tool("manga", "Manga mode", "Read right to left", self.manga_requested)
@@ -394,19 +398,19 @@ class _ReaderBar(QWidget):
         self._favorite_btn.set_kind("favorite_on" if favorite else "favorite")
         self._fit_btn.set_kind({"Fit width": "fit_width", "Fit height": "fit_height"}.get(fit, "fit"))
         self._fit_btn.set_words(fit)
-        self._page_mode_btn.set_kind("pages" if pages == "Two pages" else "page")
+        self._page_mode_btn.set_kind("pages" if pages.startswith("Two") else "page")
         self._page_mode_btn.set_words(pages)
         self._manga_btn.set_on(manga)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for btn in (self._translate_btn, self._bookmark_btn, self._favorite_btn, self._fit_btn,
+        for btn in (self._translate_btn, self._bookmark_btn, self._favorite_btn, self._image_btn, self._fit_btn,
                     self._page_mode_btn, self._manga_btn):
             btn.show_words(self.width() >= 900)
 
     def set_comic_tools_visible(self, visible: bool) -> None:
         """Bookmarks/fit/page/manga only apply to image comics, not text EPUBs."""
-        for btn in (self._bookmark_btn, self._favorite_btn, self._fit_btn,
+        for btn in (self._bookmark_btn, self._favorite_btn, self._image_btn, self._fit_btn,
                     self._page_mode_btn, self._manga_btn):
             btn.setVisible(visible)
 
@@ -599,6 +603,8 @@ from viewer import (
 )
 from webtoon_viewer import WebtoonViewer
 import themes
+import title_bar
+from image_settings import ImageSettings, PageTint
 
 
 class _RailButton(QPushButton):
@@ -704,6 +710,7 @@ class _Sidebar(QWidget):
     translations_clicked = pyqtSignal()
     ask_clicked = pyqtSignal()
     organize_clicked = pyqtSignal()
+    folders_clicked = pyqtSignal()
     search_clicked = pyqtSignal()
     search_changed = pyqtSignal(str)
     search_closed = pyqtSignal()
@@ -781,6 +788,10 @@ class _Sidebar(QWidget):
         self._search_input.hide()
         panel_layout.addWidget(self._search_input)
 
+        self._btn_folders = self._make_item("", "Manage your folders", kind="sliders")
+        self._btn_folders.clicked.connect(lambda: self._on_page("folders", self.folders_clicked))
+        panel_layout.addWidget(self._btn_folders)
+
         # Dokusha's own pages.
         self._btn_tags = self._make_item("", "Tags", kind="tag")
         self._btn_tags.clicked.connect(self._on_tags)
@@ -807,7 +818,7 @@ class _Sidebar(QWidget):
         self._settings_separator.setFixedHeight(1)
         panel_layout.addWidget(self._settings_separator)
 
-        self._btn_fullscreen = self._make_item("", "Fullscreen", kind="fullscreen")
+        self._btn_fullscreen = self._make_item("", "Toggle full screen", kind="fullscreen")
         self._btn_fullscreen.clicked.connect(self.fullscreen_clicked.emit)
         panel_layout.addWidget(self._btn_fullscreen)
 
@@ -818,7 +829,7 @@ class _Sidebar(QWidget):
         self._top_buttons = [self._btn_hamburger]
         self._panel_buttons = [
             self._btn_home, self._btn_reading, self._btn_bookmarks, self._btn_search,
-            self._btn_tags, self._btn_ask, self._btn_organize, self._btn_translations,
+            self._btn_folders, self._btn_tags, self._btn_ask, self._btn_organize, self._btn_translations,
         ]
         self._panel_buttons.append(self._btn_fullscreen)
         self._panel_buttons.append(self._btn_settings)
@@ -971,6 +982,8 @@ class _Sidebar(QWidget):
 
     def set_fullscreen(self, on: bool) -> None:
         self._btn_fullscreen._kind = "window" if on else "fullscreen"
+        # In a window the title bar has this button.
+        self._btn_fullscreen.setVisible(on or not title_bar.WANTED)
         self._btn_fullscreen.update()
 
     def set_active(self, key: str) -> None:
@@ -1000,6 +1013,7 @@ class _Sidebar(QWidget):
             id(self._btn_ask): "ask",
             id(self._btn_organize): "organize",
             id(self._btn_search): "search",
+            id(self._btn_folders): "folders",
             id(self._btn_settings): "settings",
         }
         current = "search" if self._search_active else self._active
@@ -1145,6 +1159,7 @@ class MainWindow(QMainWindow):
         # _settings_view is a floating overlay on _content, not a stack page.
 
         # Instant loading screen + background archive opening.
+        self._page_tint = PageTint(self._stack)
         self._page_dim = _PageDim(self._stack)
         self._loading_overlay = _LoadingOverlay(self._stack)
         self._open_gen = 0
@@ -1166,6 +1181,8 @@ class MainWindow(QMainWindow):
         self._reader_bar.manga_requested.connect(self._toggle_manga)
         self._reader_bar.translate_requested.connect(self._translate_current)
         self._reader_bar.favorite_requested.connect(self._toggle_favorite)
+        self._reader_bar.image_requested.connect(self._show_image_settings)
+        self._reader_bar.back_requested.connect(self._back_to_library)
         self._bars_on = False
         self._bars = (0.0, 0.0, 0.0)        # page dimmed, rail visible, bars slid in; 0 to 1
         self._bars_from = self._bars
@@ -1201,6 +1218,7 @@ class MainWindow(QMainWindow):
             (self._sidebar.translations_clicked, self._show_translations),
             (self._sidebar.ask_clicked, lambda: self._show_page("ask")),
             (self._sidebar.organize_clicked, lambda: self._show_page("make")),
+            (self._sidebar.folders_clicked, self._show_source_folders),
             (self._sidebar.search_clicked, lambda: None),
         ):
             signal.connect(lambda a=action: self._from_rail(a))
@@ -1221,7 +1239,25 @@ class MainWindow(QMainWindow):
         h_layout.addSpacing(_Sidebar.COLLAPSED_W)
         self._gutter_spacer = h_layout.itemAt(0)  # collapses when the sidebar hides
         h_layout.addWidget(content)
-        self.setCentralWidget(container)
+        self.title_bar_height = 0
+        self._title_bar = None
+        if title_bar.WANTED:
+            title_bar.prepare(self)
+            self._title_bar = bar = title_bar.TitleBar(self)
+            bar.back_clicked.connect(self._on_title_back)
+            bar.fullscreen_clicked.connect(self._toggle_window_fullscreen)
+            whole = QWidget()
+            whole.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
+            column = QVBoxLayout(whole)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(0)
+            column.addWidget(bar)
+            column.addWidget(container, 1)
+            self.setCentralWidget(whole)
+        else:
+            self.setCentralWidget(container)
+        self._bookshelf._header.back_changed.connect(self._sync_title_bar)
+        self._stack.currentChanged.connect(self._sync_title_bar)
 
         # One solid strip for the whole top icon/title row — sidebar + library
         # header both sit on this so the colour is identical pixel-for-pixel.
@@ -1276,6 +1312,7 @@ class MainWindow(QMainWindow):
         self._bookshelf.bookmark_opened.connect(self._open_bookmark_from_bookshelf)
         self._bookshelf.folder_entered.connect(self._on_folder_level_changed)
         self._bookshelf.add_folder_requested.connect(self.add_folder_to_library)
+        self._bookshelf.remove_folder_requested.connect(self._remove_library_folder)
         self._bookshelf.rescan_all_requested.connect(self.rescan_all_folders)
         self._bookshelf.export_shelf_requested.connect(self.export_shelf)
         self._bookshelf.folder_rescan_requested.connect(self.rescan_folder)
@@ -1318,6 +1355,8 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         if sys.platform == "win32":
             self._start_like_cover()
+        self._sidebar.set_fullscreen(False)
+        self._sync_title_bar()
         self._restore_window_state()
 
         if prefs.get_bool(prefs.SIDEBAR_EXPANDED):
@@ -1383,6 +1422,29 @@ class MainWindow(QMainWindow):
             self._bookshelf.refresh_in_place()
 
     # ----- UI construction -----
+
+    def _sync_title_bar(self, *_) -> None:
+        """The back arrow is in the title bar, or in the page while that is away."""
+        bar = self._title_bar
+        shown = bar is not None and not self.isFullScreen()
+        self._reader_bar._back_btn.setVisible(not shown)
+        self._bookshelf._header.blockSignals(True)
+        self._bookshelf._header.put_back_outside(shown)
+        self._bookshelf._header.blockSignals(False)
+        if bar is not None:
+            bar.setVisible(shown)
+            bar.back.setVisible(self._is_reading_view() or self._bookshelf._header.has_back
+                                or not self._settings_view.isHidden())
+            bar.update()
+        self.title_bar_height = title_bar.HEIGHT if shown else 0
+
+    def _on_title_back(self) -> None:
+        if not self._settings_view.isHidden():
+            self._close_settings()
+        elif self._is_reading_view():
+            self._back_to_library()
+        else:
+            self._bookshelf._on_back_clicked()
 
     def _position_sidebar_overlay(self) -> None:
         """Pin the floating sidebar to the left edge, full height, above content."""
@@ -1813,6 +1875,7 @@ class MainWindow(QMainWindow):
             self._chrome_hidden = False
             self._move_bars(False, animated=False)
             self._stack.setCurrentIndex(0)
+            self._page_tint.hide()
             self._show_sidebar()
             self.setWindowTitle(APP_DISPLAY_NAME)
 
@@ -1839,6 +1902,7 @@ class MainWindow(QMainWindow):
             self._move_bars(False, animated=False)
             self._bookshelf.refresh()
             self._stack.setCurrentIndex(0)
+            self._page_tint.hide()
             self._show_sidebar()
         self._fade_switch(do_switch)
         self.setWindowTitle(APP_DISPLAY_NAME)
@@ -1947,43 +2011,35 @@ class MainWindow(QMainWindow):
 
         menu.exec(self._reader_bar.bookmark_btn_global_pos())
 
+    def _show_image_settings(self) -> None:
+        self._image_panel = panel = ImageSettings(self)
+        panel.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        panel.changed.connect(self._apply_image_settings)
+        panel.show_under(self._reader_bar._image_btn)
+
+    def _apply_image_settings(self) -> None:
+        self.viewer.set_quality(prefs.get_str(prefs.IMAGE_QUALITY))
+        self._page_tint.set(prefs.get_float(prefs.IMAGE_BRIGHTNESS), prefs.get_bool(prefs.IMAGE_NIGHT),
+                            self._is_reading_view())
+        self._page_dim.raise_()
+        self._loading_overlay.raise_()
+
     def _show_fit_menu(self) -> None:
         if not self._reader:
             return
         menu = themes.make_menu(self)
-        current = self.viewer.fit_mode
-        options = [
-            ("Fit width", FitMode.FIT_WIDTH),
-            ("Fit height", FitMode.FIT_HEIGHT),
-            ("Fit both", FitMode.FIT_PAGE),
-        ]
-        for label, mode in options:
-            act = menu.addAction(label)
-            act.setCheckable(True)
-            act.setChecked(current == mode)
-            act.triggered.connect(lambda _c=False, m=mode: self._set_fit_mode(m))
+        for label, mode in (("Fit width", FitMode.FIT_WIDTH), ("Fit height", FitMode.FIT_HEIGHT),
+                            ("Fit both", FitMode.FIT_PAGE)):
+            menu.addAction(label).triggered.connect(lambda _c=False, m=mode: self._set_fit_mode(m))
         menu.exec(self._reader_bar.fit_btn_global_pos())
 
     def _show_page_mode_menu(self) -> None:
         if not self._reader:
             return
         menu = themes.make_menu(self)
-        if self._webtoon_mode:
-            current = "webtoon"
-        elif self._spread_mode:
-            current = "double"
-        else:
-            current = "single"
-        options = [
-            ("One page", "single"),
-            ("Two pages", "double"),
-            ("Webtoon (continuous scroll)", "webtoon"),
-        ]
-        for label, mode in options:
-            act = menu.addAction(label)
-            act.setCheckable(True)
-            act.setChecked(current == mode)
-            act.triggered.connect(lambda _c=False, m=mode: self._set_page_mode(m))
+        for label, mode in (("One page", "single"), ("Two pages", "double"),
+                            ("Two pages, first page is cover", "cover"), ("Continuous scroll", "webtoon")):
+            menu.addAction(label).triggered.connect(lambda _c=False, m=mode: self._set_page_mode(m))
         menu.exec(self._reader_bar.page_mode_btn_global_pos())
 
     def _set_page_mode(self, mode: str) -> None:
@@ -1998,9 +2054,15 @@ class MainWindow(QMainWindow):
         # single / double both require webtoon off first.
         if self._webtoon_mode:
             self._toggle_webtoon()
-        want_spread = mode == "double"
+        want_spread = mode in ("double", "cover")
+        moved = want_spread and prefs.get_bool(prefs.COVER_ALONE) != (mode == "cover")
+        if want_spread:
+            prefs.set_value(prefs.COVER_ALONE, mode == "cover")
         if self._spread_mode != want_spread:
             self._toggle_spread()
+        elif moved:
+            self._current_page = self._spread_start(self._current_page)
+            self._show_current_page()
         self._sync_reader_labels()
 
     # ----- Toggle handlers -----
@@ -2035,7 +2097,7 @@ class MainWindow(QMainWindow):
         """Show the page settings in use on the reader's buttons."""
         fit = {FitMode.FIT_WIDTH: "Fit width", FitMode.FIT_HEIGHT: "Fit height",
                FitMode.FIT_PAGE: "Fit both"}.get(self.viewer.fit_mode, "Actual size")
-        pages = ("Webtoon" if self._webtoon_mode
+        pages = ("Continuous scroll" if self._webtoon_mode
                  else "Two pages" if self._spread_mode else "One page")
         self._reader_bar.set_state(
             bookmarked=self._reader is not None and self._current_page_is_bookmarked(),
@@ -2531,6 +2593,7 @@ class MainWindow(QMainWindow):
         # right away so the reader keeps preparing (webtoon pages decode, the
         # preloader warms neighbors) while the loading screen is still up.
         self._stack.setCurrentIndex(target_index)
+        self._apply_image_settings()
         self._hide_sidebar()
         self._chrome_hidden = True
         self._apply_reading_chrome()
@@ -2638,10 +2701,12 @@ class MainWindow(QMainWindow):
         return self._cache.wide.get(page, False)
 
     def _spread_start(self, page: int) -> int:
-        """First page of the pair *page* belongs to. The first page of a comic and
-        wide pages stand alone, and pairs start again after a wide page."""
+        """First page of the pair *page* belongs to. Wide pages stand alone, and pairs
+        start again after one. So does the first page, if it is a cover."""
         if page <= 0 or self._is_wide(page):
             return max(page, 0)
+        if not prefs.get_bool(prefs.COVER_ALONE) and not any(self._is_wide(p) for p in range(page)):
+            return page // 2 * 2
         alone = page - 1
         while alone > 0 and not self._is_wide(alone):
             alone -= 1
@@ -2650,7 +2715,7 @@ class MainWindow(QMainWindow):
     def _pages_wanted(self) -> list[int]:
         """The pages to show now, as far as their shapes are known."""
         page, second = self._current_page, self._current_page + 1
-        if (self._spread_mode and page > 0 and second < self._reader.page_count()
+        if (self._spread_mode and (page > 0 or not prefs.get_bool(prefs.COVER_ALONE)) and second < self._reader.page_count()
                 and second != self._before and not self._is_wide(page) and not self._is_wide(second)):
             return [page, second]
         return [page]
@@ -3157,6 +3222,7 @@ class MainWindow(QMainWindow):
         self._sidebar.set_active("settings")
         self._position_settings_overlay()
         self._settings_view.show()
+        self._sync_title_bar()
         if self._is_reading_view():
             self._sidebar.show()
             self._position_sidebar_overlay()
@@ -3166,6 +3232,7 @@ class MainWindow(QMainWindow):
         if not self._settings_view.isVisible():
             return
         self._settings_view.hide()
+        self._sync_title_bar()
         self._bookshelf.refresh()
         self._on_folder_level_changed(self._bookshelf._current_folder is not None)
         if self._is_reading_view():
@@ -3233,21 +3300,12 @@ class MainWindow(QMainWindow):
         if fn is not None:
             fn()
 
-    def _remove_library_folder(self) -> None:
+    def _remove_library_folder(self, folder: str = "") -> None:
         """Let the user drop every comic added from one source folder."""
-        folders = self._library.get_source_folders()
-        if not folders:
-            QMessageBox.information(
-                self, "Remove Folder", "No library folders to remove."
-            )
-            return
-        folder, ok = QInputDialog.getItem(
-            self, "Remove Folder",
-            "Remove all comics added from this folder?\n"
-            "(Your files on disk are NOT touched.)",
-            folders, 0, False,
-        )
-        if not ok or not folder:
+        if not folder:
+            self._close_settings()
+            self._sidebar.set_active("folders")
+            self._show_source_folders()
             return
         confirm = QMessageBox.question(
             self, "Remove Folder",
@@ -3347,6 +3405,11 @@ class MainWindow(QMainWindow):
             self._close_settings()
         self._bookshelf.show_page(key)
 
+    def _show_source_folders(self) -> None:
+        if self._settings_view.isVisible():
+            self._close_settings()
+        self._bookshelf.show_source_folders()
+
     def _show_translations(self) -> None:
         if self._settings_view.isVisible():
             self._close_settings()
@@ -3409,6 +3472,7 @@ class MainWindow(QMainWindow):
         if event.type() == QEvent.Type.WindowStateChange:
             self._window_fullscreen = self.isFullScreen()
             self._sidebar.set_fullscreen(self._window_fullscreen)
+            self._sync_title_bar()
             if sys.platform == "darwin":
                 self.menuBar().setVisible(not self._window_fullscreen)
 

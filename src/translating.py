@@ -480,7 +480,6 @@ def _button(words: str, action, main: bool = False) -> QPushButton:
     b = QPushButton(words)
     b.setFont(themes.ui_font(13))
     b.setFixedHeight(30)
-    b.setCursor(Qt.CursorShape.PointingHandCursor)
     if "only English" in words:
         b.setToolTip("The original goes to the Recycle Bin")
     back = c["accent"] if main else "rgba(128,128,128,0.22)"

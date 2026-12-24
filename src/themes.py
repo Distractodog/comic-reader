@@ -4,9 +4,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont, QPalette, QPixmap
+from PyQt6.QtCore import QPoint, Qt, QVariantAnimation
+from PyQt6.QtGui import QColor, QFont, QPalette, QPixmap, QRegion
 from PyQt6.QtWidgets import QMenu, QMessageBox, QProxyStyle, QStyle
+
+import motion
 
 LIGHT: dict = {
     "app_bg":           "#faf4f4",  # content area — near white with warmth
@@ -151,11 +153,11 @@ def active() -> dict:
     return _active
 
 
-def _menu_stylesheet(c: dict) -> str:
+def _menu_stylesheet(c: dict, left: int = 12) -> str:
     return (
         f"QMenu {{ background-color: {c['input_bg']}; color: {c['text']};"
         f" border: 1px solid {c['border']}; padding: 6px 0; }}"
-        f"QMenu::item {{ padding: 8px 32px 8px 30px; border: none;"
+        f"QMenu::item {{ padding: 7px 24px 7px {left}px; min-height: 18px; border: none;"
         f" background-color: transparent; }}"
         f"QMenu::item:selected {{ background-color: {c['hover_bg']}; color: {c['text']}; }}"
         f"QMenu::item:disabled {{ color: {c['text_secondary']}; }}"
@@ -186,6 +188,8 @@ class OpaqueMenu(QMenu):
         self.setStyleSheet(_menu_stylesheet(c))
 
     def _ensure_popup_opaque(self) -> None:
+        if any(action.isCheckable() for action in self.actions()):
+            self.setStyleSheet(_menu_stylesheet(_active, left=30))
         for widget in (self, self.window()):
             if widget is None:
                 continue
@@ -203,6 +207,19 @@ class OpaqueMenu(QMenu):
         self._apply_opaque_to(menu)
         self.addAction(menu.menuAction())
         return menu
+
+    def showEvent(self, event):
+        """Unfold from half its height, like the menus of Cover."""
+        super().showEvent(event)
+        self._unfold = unfold = QVariantAnimation(self)
+        unfold.setDuration(250)
+        unfold.setEasingCurve(motion.settle())
+        unfold.setStartValue(0.5)
+        unfold.setEndValue(1.0)
+        unfold.valueChanged.connect(
+            lambda part: self.setMask(QRegion(0, 0, self.width(), max(1, round(self.height() * (part or 1))))))
+        unfold.finished.connect(self.clearMask)
+        unfold.start()
 
     @staticmethod
     def _apply_opaque_to(menu: QMenu) -> None:
@@ -252,6 +269,14 @@ def app_stylesheet(c: dict) -> str:
         f"QSpinBox::up-button, QSpinBox::down-button {{ border: none; width: 22px; background: transparent; }}"
         f"QSpinBox::up-arrow {{ image: {_picture('ui-up.png')}; width: 10px; height: 10px; }}"
         f"QSpinBox::down-arrow {{ image: {_picture('ui-down.png')}; width: 10px; height: 10px; }}"
+        f"QRadioButton::indicator {{ width: 16px; height: 16px; border: 2px solid {c['text']};"
+        f" border-radius: 10px; background: transparent; }}"
+        f"QRadioButton::indicator:checked {{ background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,"
+        f" fx:0.5, fy:0.5, stop:0 {c['accent']}, stop:0.55 {c['accent']}, stop:0.62 {c['input_bg']}, stop:1 {c['input_bg']}); }}"
+        f"QSlider::groove:horizontal {{ height: 2px; background: {c['text_secondary']}; }}"
+        f"QSlider::sub-page:horizontal {{ height: 2px; background: {c['accent']}; }}"
+        f"QSlider::handle:horizontal {{ width: 8px; height: 24px; margin: -11px 0; border-radius: 4px;"
+        f" background: {c['accent']}; }}"
         f"QCheckBox::indicator {{ width: 18px; height: 18px; border: 1px solid {c['text_secondary']};"
         f" background: transparent; }}"
         f"QCheckBox::indicator:hover {{ border-color: {c['text']}; }}"
@@ -262,6 +287,32 @@ def app_stylesheet(c: dict) -> str:
         f"QProgressDialog QLabel {{ color: {c['text']}; }}"
         f"QMessageBox QLabel {{ color: {c['text']}; }}"
     )
+
+
+class TileMenu(OpaqueMenu):
+    """The right-click menu of a tile: light, as Windows draws it for Cover, and
+    above the pointer."""
+
+    _LOOK = {"input_bg": "#f2f2f2", "text": "#000000", "border": "#d6d6d6", "hover_bg": "#e2e2e2",
+             "text_secondary": "#7a7a7a"}
+
+    def _apply_opaque(self) -> None:
+        self.setStyleSheet(_menu_stylesheet(self._LOOK) + "QMenu { min-width: 142px; }")
+
+    def _ensure_popup_opaque(self) -> None:
+        pass
+
+    def showEvent(self, event):
+        QMenu.showEvent(self, event)
+
+    def addMenu(self, menu):  # type: ignore[override]
+        submenu = TileMenu(menu, self)
+        self.addAction(submenu.menuAction())
+        return submenu
+
+    def pop_up(self, x: int, y: int) -> None:
+        size = self.sizeHint()
+        self.exec(QPoint(x - size.width() // 2, y - size.height()))
 
 
 def make_menu(parent=None) -> OpaqueMenu:

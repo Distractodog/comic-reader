@@ -27,6 +27,10 @@ DEFAULT_RTL = "reading/rtl"                 # bool — right-to-left (manga)
 CLICK_NAV = "reading/click_nav"             # bool
 PAGE_ANIM = "reading/page_animation"        # bool — page-slide on turn
 PRELOAD = "reading/preload_count"           # int — pages to preload ahead
+COVER_ALONE = "reading/first_page_is_cover"  # bool — two pages: the first stands alone
+IMAGE_QUALITY = "reading/image_quality"     # 'fast' | 'balanced' | 'best'
+IMAGE_BRIGHTNESS = "reading/brightness"     # float 0.1 to 1
+IMAGE_NIGHT = "reading/night_filter"        # bool
 WEBTOON_WIDTH = "reading/webtoon_width"     # int — webtoon page width %% (100/80/.../30)
 
 EBOOK_FONT_PT = "ebook_font_pt"             # int (pre-existing key)
@@ -48,6 +52,10 @@ _DEFAULTS = {
     PAGE_ANIM: False,
     PRELOAD: 5,
     WEBTOON_WIDTH: 100,
+    COVER_ALONE: True,
+    IMAGE_QUALITY: "best",
+    IMAGE_BRIGHTNESS: 1.0,
+    IMAGE_NIGHT: False,
     EBOOK_FONT_PT: 19,
     EBOOK_FONT_FAMILY: "",
 }

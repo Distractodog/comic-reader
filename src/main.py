@@ -20,6 +20,10 @@ def resource_path(relative: str) -> Path:
 
 
 def app_icon() -> QIcon | None:
+    # An icon of one's own, kept beside the program so an update leaves it alone.
+    own = Path(__file__).resolve().parents[2] / "own-icon.ico"
+    if sys.platform == "win32" and own.exists():
+        return QIcon(str(own))
     path = resource_path(
         "assets/app-icon.png" if sys.platform == "darwin" else "assets/app-window.ico"
     )

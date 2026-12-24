@@ -95,7 +95,9 @@ try {
         $link.Arguments = '"' + (Join-Path $App "src\main.py") + '"'
         $link.WorkingDirectory = $Install
         $link.Description = "Read your comics"
-        $link.IconLocation = (Join-Path $App "src\assets\app-window.ico") + ",0"
+        $icon = Join-Path $Install "own-icon.ico"      # one of your own, if there is one
+        if (-not (Test-Path $icon)) { $icon = Join-Path $App "src\assets\app-window.ico" }
+        $link.IconLocation = "$icon,0"
         $link.Save()
         [LinkId]::Set($file, $AppId)
     }

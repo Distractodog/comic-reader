@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
 
 import themes
 from bookshelf import COVER_H, TILE_SPACING, TILE_W, ComicTile, _crop_to
+from scroll_bar import OverlayScrollBar
 from smooth_scroll import SmoothWheelScroller
 from tags_view import ChipFlow, TagDialog
 from translating import _about, _button, _label, _Progress
@@ -87,7 +88,6 @@ class _Fold(QWidget):
         self._title, self._inside, self._body = title, inside, None
         self._line = QPushButton()
         self._line.setFont(themes.ui_font(14))
-        self._line.setCursor(Qt.CursorShape.PointingHandCursor)
         c = themes.active()
         self._line.setStyleSheet(f"QPushButton {{ border: none; background: transparent; color: {c['text_secondary']}; text-align: left; padding: 2px 0; }}"
                                  f"QPushButton:hover {{ color: {c['text']}; }}")
@@ -296,6 +296,7 @@ class Page(QWidget):
         self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         self.scroll.viewport().setAutoFillBackground(False)
         SmoothWheelScroller(self.scroll)
+        OverlayScrollBar(self.scroll)
         body = QWidget()
         body.setObjectName("HelperBody")
         body.setStyleSheet("#HelperBody { background: transparent; }")
@@ -1074,7 +1075,6 @@ class Tabs(QWidget):
             tab = QPushButton(words)
             tab.setFont(themes.ui_font(14, 600 if key == page else 400))
             tab.setFixedHeight(36)
-            tab.setCursor(Qt.CursorShape.PointingHandCursor)
             line = c["accent"] if key == page else "transparent"
             tab.setStyleSheet(f"QPushButton {{ background: transparent; border: none; border-bottom: 2px solid {line}; padding: 0;"
                               f" color: {c['text' if key == page else 'text_secondary']}; }} QPushButton:hover {{ color: {c['text']}; }}")

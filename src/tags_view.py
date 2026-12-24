@@ -47,7 +47,6 @@ class ChipFlow(QWidget):
             text = name.replace("&", "&&")
             chip = QPushButton(f"{text}   {count}" if count is not None else text, self)
             chip.setFont(themes.ui_font(13))
-            chip.setCursor(Qt.CursorShape.PointingHandCursor)
             on = name.lower() in picked
             back = c["accent"] if on else "rgba(128,128,128,0.22)"
             over = c["accent"] if on else "rgba(128,128,128,0.42)"

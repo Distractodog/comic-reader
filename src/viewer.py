@@ -157,6 +157,7 @@ class ComicViewer(QGraphicsView):
         self._display_key = None
         self._rtl = False
         self._animate = True
+        self._quality = "best"
         self._click_nav = True
         self._defer_resize_fit = False
         self._resize_fit_pending = False
@@ -209,6 +210,13 @@ class ComicViewer(QGraphicsView):
 
     def set_animate(self, enabled: bool) -> None:
         self._animate = enabled
+
+    def set_quality(self, quality: str) -> None:
+        """'fast' and 'balanced' save work, 'best' uses every pixel of the screen."""
+        if quality != self._quality:
+            self._quality, self._display_key = quality, None
+            self._apply_display_pixmap()
+            self._apply_fit()
 
     def set_click_nav(self, enabled: bool) -> None:
         self._click_nav = enabled
@@ -273,10 +281,11 @@ class ComicViewer(QGraphicsView):
         src = self._source_pixmap
         if src is None or src.isNull():
             return
-        smooth = Qt.TransformationMode.SmoothTransformation
+        smooth = (Qt.TransformationMode.FastTransformation if self._quality == "fast"
+                  else Qt.TransformationMode.SmoothTransformation)
         # Scaled to real screen pixels: at 125% a page made for the smaller logical
         # size would be stretched again on its way to the screen, and look soft.
-        dpr = self.devicePixelRatioF()
+        dpr = self.devicePixelRatioF() if self._quality == "best" else 1.0
         view, by_w, by_h = self.viewport().size(), 1.0, 1.0
         if src.width() and src.height():
             by_w = min(1.0, view.width() / src.width())

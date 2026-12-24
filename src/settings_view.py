@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 import prefs
 import themes
+from scroll_bar import OverlayScrollBar
 from smooth_scroll import SmoothWheelScroller
 from app_info import APP_DISPLAY_NAME, APP_REPO_URL, APP_VERSION
 from keybindings import ACTIONS, KeybindingManager
@@ -386,7 +387,6 @@ class LibraryPanel(_SettingsPanel):
         font = b.font()
         font.setPixelSize(14)
         b.setFont(font)
-        b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.clicked.connect(lambda: self._owner.library_action.emit(action))
         return b
 
@@ -441,7 +441,6 @@ class ShortcutsPanel(_SettingsPanel):
             font = btn.font()
             font.setPixelSize(14)
             btn.setFont(font)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.captured.connect(lambda seq, aid=action_id: self._set_shortcut(aid, seq))
             self._buttons[action_id] = btn
             extras = meta.get("extras", [])
@@ -453,7 +452,6 @@ class ShortcutsPanel(_SettingsPanel):
         font = reset.font()
         font.setPixelSize(14)
         reset.setFont(font)
-        reset.setCursor(Qt.CursorShape.PointingHandCursor)
         reset.clicked.connect(self._reset_all)
         self._full(reset)
 
@@ -596,7 +594,6 @@ class SettingsView(QWidget):
         for i, title in enumerate(SECTIONS):
             btn = QPushButton(title)
             btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _, idx=i: self._go_to_section(idx))
             tab_layout.addWidget(btn)
             self._tab_btns.append(btn)
@@ -640,6 +637,7 @@ class SettingsView(QWidget):
             self._scroll_viewports.add(scroll.viewport())
             self._scroll_viewports.add(scroll)
             SmoothWheelScroller(scroll)
+            OverlayScrollBar(scroll)
 
         root.addWidget(header)
         root.addWidget(self._tab_bar)

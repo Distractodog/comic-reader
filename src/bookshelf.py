@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 from contextlib import closing
 from functools import lru_cache
@@ -25,12 +26,14 @@ from PyQt6.QtCore import (
     QSize,
     QThread,
     QTimer,
+    QUrl,
     QVariantAnimation,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
     QAction,
     QColor,
+    QDesktopServices,
     QDrag,
     QFont,
     QFontMetrics,
@@ -105,9 +108,9 @@ OVERLAY = False  # Currently Reading: big covers with the title on the cover
 _BASE_W = 160
 _TILE_SCALES = {"small": 132, "medium": 160, "large": 212}
 _RATIO = 230 / 160
-_TITLE_FONT_SIZE = 14
-_TITLE_LINE = 19
-_TEXT_TOP = 12       # gap between cover and title
+_TITLE_FONT_SIZE = 12
+_TITLE_LINE = 18
+_TEXT_TOP = 10       # gap between cover and title
 TILE_PAD = 8         # from the edge of a tile to its cover
 TILE_SPACING = 4     # between tiles
 ROW_SPACING = 4
@@ -1221,6 +1224,7 @@ class _ChoiceButton(QPushButton):
 
 
 class _HeaderBar(QWidget):
+    back_changed = pyqtSignal()                        # whether there is something to go back to
     back_clicked = pyqtSignal()                        # ← back button (only shown off-root)
     sort_changed = pyqtSignal(str, str)                # sort_by, order
     filter_changed = pyqtSignal(str)                   # '' | recently_read | unread | finished
@@ -1267,6 +1271,8 @@ class _HeaderBar(QWidget):
         self._back_btn.clicked.connect(self.back_clicked)
         self._back_btn.hide()
         layout.addWidget(self._back_btn)
+        self.has_back = False
+        self._back_outside = False      # the arrow is in the window's title bar instead
 
         self._title = _HeaderTitle("Library")
         self._title.setFont(header_title_font())
@@ -1366,8 +1372,6 @@ class _HeaderBar(QWidget):
         menu = themes.make_menu(self)
         for idx, (label, _, _) in enumerate(self._SORT_OPTIONS):
             action = QAction(label, menu)
-            action.setCheckable(True)
-            action.setChecked(not self._custom_sort_active and idx == self._sort_idx)
             action.triggered.connect(lambda checked, i=idx: self._select_sort(i))
             menu.addAction(action)
         if self._custom_sort_menu_builder is not None:
@@ -1392,8 +1396,6 @@ class _HeaderBar(QWidget):
         menu = themes.make_menu(self)
         for idx, (label, _) in enumerate(self._FILTER_OPTIONS):
             action = QAction(label, menu)
-            action.setCheckable(True)
-            action.setChecked(idx == self._filter_idx)
             action.triggered.connect(lambda checked, i=idx: self._select_filter(i))
             menu.addAction(action)
         pos = self._filter_btn.mapToGlobal(QPoint(0, self._filter_btn.height()))
@@ -1421,26 +1423,36 @@ class _HeaderBar(QWidget):
                 self._filter_btn.updateGeometry()
                 break
 
+    def set_back(self, on: bool) -> None:
+        self.has_back = on
+        self._place_back()
+
+    def put_back_outside(self, outside: bool) -> None:
+        self._back_outside = outside
+        self._place_back()
+
+    def _place_back(self) -> None:
+        here = self.has_back and not self._back_outside
+        self._back_btn.setVisible(here)
+        self._title.setContentsMargins(4 if here else 24, 0, 0, 0)
+        self.back_changed.emit()
+
     # The title just reflects the current view; sort + filter are always available.
     def set_folder_mode(self):
         self._title.setText("Library")
-        self._title.setContentsMargins(24, 0, 0, 0)
-        self._back_btn.hide()
+        self.set_back(False)
 
     def set_comic_mode(self, folder_name: str):
         self._title.setText(folder_name)
-        self._title.setContentsMargins(4, 0, 0, 0)
-        self._back_btn.show()
+        self.set_back(True)
 
     def set_shelf_mode(self, shelf_name: str):
         self._title.setText(shelf_name)
-        self._title.setContentsMargins(4, 0, 0, 0)
-        self._back_btn.show()
+        self.set_back(True)
 
     def set_search_mode(self):
         self._title.setText("Search")
-        self._title.setContentsMargins(24, 0, 0, 0)
-        self._back_btn.hide()
+        self.set_back(False)
 
     def _apply_btn_styles(self, c: dict) -> None:
         color = c.get("text", "#ffffff")
@@ -1462,6 +1474,60 @@ class _HeaderBar(QWidget):
         self._apply_btn_styles(c)
 
 
+class FoldersPage(QWidget):
+    """The folders the comics come from: add one, or take one out."""
+
+    add_requested = pyqtSignal()
+    remove_requested = pyqtSignal(str)
+
+    def __init__(self, library: Library, parent=None):
+        super().__init__(parent)
+        _transparent(self)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        add = QPushButton("Add a folder")
+        add.setFont(themes.ui_font(14))
+        add.setFixedHeight(32)
+        add.clicked.connect(self.add_requested)
+        column.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
+        column.addSpacing(16)
+        folders = library.get_source_folders()
+        if not folders:
+            empty = QLabel("No folders yet. Dokusha shows the comics in the folders you add here.")
+            empty.setFont(themes.ui_font(14))
+            empty.setStyleSheet(f"color: {_STATUS_FG.name()}; background: transparent;")
+            column.addWidget(empty)
+        for path in folders:
+            column.addWidget(self._row(path))
+        column.addStretch(1)
+
+    def _row(self, path: str) -> QWidget:
+        row = QWidget()
+        row.setObjectName("FolderRow")
+        row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        row.setStyleSheet("#FolderRow { background: rgba(128, 128, 128, 26); }")
+        row.setFixedHeight(64)
+        line = QHBoxLayout(row)
+        line.setContentsMargins(16, 0, 0, 0)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        words.addStretch(1)
+        for text, size, color in ((Path(path).name or path, 14, _TITLE_FG), (path, 12, _STATUS_FG)):
+            label = QLabel(text)
+            label.setFont(themes.ui_font(size))
+            label.setStyleSheet(f"color: {color.name()}; background: transparent;")
+            words.addWidget(label)
+        words.addStretch(1)
+        line.addLayout(words, 1)
+        remove = _HeaderIconButton("close", "Take this folder out of the library")
+        remove.set_colors(_TITLE_FG.name())
+        remove.setFixedSize(48, 64)
+        remove.clicked.connect(lambda: self.remove_requested.emit(path))
+        line.addWidget(remove)
+        return row
+
+
 class BookshelfView(QWidget):
     comic_opened = pyqtSignal(str)
     bookmark_opened = pyqtSignal(str, int)
@@ -1471,6 +1537,7 @@ class BookshelfView(QWidget):
     comics_delete_requested = pyqtSignal(list)  # comic ids — close reader before delete
     sidebar_toggle_requested = pyqtSignal()    # hamburger — expand/collapse sidebar
     add_folder_requested = pyqtSignal()
+    remove_folder_requested = pyqtSignal(str)  # a folder that was added
     rescan_all_requested = pyqtSignal()        # 3-dot menu — refresh whole library
     export_shelf_requested = pyqtSignal(int, str)  # shelf_id, shelf_name
 
@@ -1768,13 +1835,19 @@ class BookshelfView(QWidget):
             menu.addSeparator()
         if self._current_folder is not None:
             folder = self._current_folder
-            menu.addAction("Rescan this folder").triggered.connect(
+            menu.addAction("Refresh this folder").triggered.connect(
                 lambda: self.folder_rescan_requested.emit(folder)
             )
         else:
-            menu.addAction("Rescan library").triggered.connect(
+            menu.addAction("Refresh the library").triggered.connect(
                 self.rescan_all_requested.emit
             )
+        if self._scope_has_own_background():
+            menu.addAction("Unset background").triggered.connect(lambda: self._clear_background())
+        if self._current_folder is not None:
+            menu.addAction("Open the folder in Finder" if sys.platform == "darwin"
+                           else "Open the folder in Explorer").triggered.connect(
+                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
         menu.addSeparator()
         menu.addAction("Hidden comics").triggered.connect(self.show_hidden)
         menu.addSeparator()
@@ -1827,7 +1900,7 @@ class BookshelfView(QWidget):
         shelf = next((s for s in self._library.get_shelves() if s.id == shelf_id), None)
         if shelf is None:
             return
-        menu = themes.make_menu(self)
+        menu = themes.TileMenu(parent=self)
         menu.addAction("Rename bookshelf…").triggered.connect(
             lambda: self._rename_shelf(shelf_id, shelf.name)
         )
@@ -1850,7 +1923,7 @@ class BookshelfView(QWidget):
         menu.addAction("Delete bookshelf").triggered.connect(
             lambda: self._delete_shelf(shelf_id, shelf.name)
         )
-        menu.exec(QPoint(gx, gy))
+        menu.pop_up(gx, gy)
 
     def _create_shelf(self) -> None:
         name, ok = QInputDialog.getText(self, "New Bookshelf", "Bookshelf name:")
@@ -2523,8 +2596,7 @@ class BookshelfView(QWidget):
                 self._header.set_shelf_mode(", ".join(self._active_tags))
             else:
                 self._header.set_shelf_mode("Tags")
-                self._header._back_btn.hide()
-                self._header._title.setContentsMargins(24, 0, 0, 0)
+                self._header.set_back(False)
             self._restore_view_sort()
             self._repopulate()
             self.folder_entered.emit(False)
@@ -2533,6 +2605,10 @@ class BookshelfView(QWidget):
     def show_translations(self):
         """What is being translated, what waits, and what is ready."""
         self._enter_page("translations", "Translations")
+
+    def show_source_folders(self):
+        """The folders Dokusha reads comics from."""
+        self._enter_page("folders", "Manage your folders")
 
     def show_page(self, key: str) -> None:
         """One of the pages in helper_pages, or the list of all tags."""
@@ -2563,8 +2639,7 @@ class BookshelfView(QWidget):
             self._comic_tiles.clear()
             self._header.set_shelf_mode(title)
             if not back:
-                self._header._back_btn.hide()
-                self._header._title.setContentsMargins(24, 0, 0, 0)
+                self._header.set_back(False)
             self._repopulate()
             if key in self._desk_pages:
                 self._desk_pages[key].enter()
@@ -3251,6 +3326,14 @@ class BookshelfView(QWidget):
                 items = [c for c in comics.values() if c.id in wanted]
             items = self._filter_comics(items)
             empty_msg = "Nothing matches this filter." if self._status_filter else "These comics are no longer in the library."
+        elif self._page == "folders" and not self._search_query:
+            page = FoldersPage(self._library)
+            page.add_requested.connect(self.add_folder_requested)
+            page.remove_requested.connect(self.remove_folder_requested)
+            layout.setContentsMargins(24, 24, 24, 24)
+            layout.addWidget(page, 1)
+            self._apply_background()
+            return
         elif self._page and not self._search_query:
             page = TranslationsPage(self.translator, self._library)
             page.read_requested.connect(self.comic_opened)
@@ -3519,12 +3602,30 @@ class BookshelfView(QWidget):
             self._cover_loader.wait()
         self._cover_loader = None
 
+    def _add_reading_entries(self, menu, comic_ids: list[int]) -> None:
+        """The first entries of a tile's menu, in Cover's order."""
+        def mark(status: str) -> None:
+            for cid in comic_ids:
+                self._library.set_read_status(cid, status)
+            self.refresh_in_place()
+
+        def favorite(on: bool) -> None:
+            self._library.set_favorites(comic_ids, on)
+            self.refresh_in_place()
+
+        comics = [self._library.get_comic_by_id(cid) for cid in comic_ids]
+        liked = bool(comics) and all(c is not None and c.favorite for c in comics)
+        menu.addAction("Mark as read").triggered.connect(lambda: mark("read"))
+        menu.addAction("Mark as unread").triggered.connect(lambda: mark("unread"))
+        menu.addAction("Remove from favorites" if liked else "Add to favorites").triggered.connect(
+            lambda: favorite(not liked))
+
     def _on_comic_context_menu(self, comic_id: int, gx: int, gy: int):
         is_multi = comic_id in self._selected_ids and len(self._selected_ids) > 1
         target_ids = list(self._selected_ids) if is_multi else [comic_id]
         n = len(target_ids)
 
-        menu = themes.make_menu(self)
+        menu = themes.TileMenu(parent=self)
 
         # Hidden view — restore or permanently delete
         if self._show_hidden_mode:
@@ -3539,9 +3640,16 @@ class BookshelfView(QWidget):
             menu.addAction(delete_label).triggered.connect(
                 lambda: self._delete_comics_from_disk(target_ids)
             )
-            menu.exec(QPoint(gx, gy))
+            menu.pop_up(gx, gy)
             return
 
+        self._add_reading_entries(menu, target_ids)
+        comic = self._library.get_comic_by_id(comic_id)
+        if not is_multi and comic and comic.cover_path:
+            menu.addAction("Set as background").triggered.connect(
+                lambda: self._set_background(comic.cover_path, comic_id=comic_id)
+            )
+        menu.addSeparator()
         if self.translator.available:
             sendable = [
                 i for i in target_ids
@@ -3586,23 +3694,6 @@ class BookshelfView(QWidget):
                     lambda: self._remove_comics_from_series(target_ids)
                 )
 
-        # Favorite toggle
-        menu.addSeparator()
-        if is_multi:
-            menu.addAction("★  Mark all as favorite").triggered.connect(
-                lambda: [self._set_favorite(cid, True) for cid in target_ids]
-            )
-            menu.addAction("☆  Remove from favorites").triggered.connect(
-                lambda: [self._set_favorite(cid, False) for cid in target_ids]
-            )
-        else:
-            is_fav = self._library.get_comic_by_id(comic_id)
-            is_fav = is_fav.favorite if is_fav else False
-            fav_label = "☆  Remove from favorites" if is_fav else "★  Add to favorites"
-            menu.addAction(fav_label).triggered.connect(
-                lambda: self._toggle_favorite(comic_id)
-            )
-
         menu.addSeparator()
         batch_menu = menu.addMenu("Batch")
         batch_menu.addAction("Convert to CBZ…").triggered.connect(
@@ -3632,12 +3723,6 @@ class BookshelfView(QWidget):
                 cover_menu.addAction("Set as folder cover").triggered.connect(
                     lambda: self._use_comic_as_folder_cover(comic_id)
                 )
-                cover = comic.cover_path
-                cover_menu.addAction(f"Set as {bg_noun} background").triggered.connect(
-                    lambda checked=False, cid=comic_id, c=cover: self._set_background(
-                        c, comic_id=cid
-                    )
-                )
             if self._scope_has_own_background():
                 cover_menu.addAction(f"Clear {bg_noun} background").triggered.connect(
                     lambda: self._clear_background()
@@ -3653,7 +3738,7 @@ class BookshelfView(QWidget):
             lambda: self._delete_comics_from_disk(target_ids)
         )
 
-        menu.exec(QPoint(gx, gy))
+        menu.pop_up(gx, gy)
 
     def _toggle_favorite(self, comic_id: int):
         self._library.toggle_favorite(comic_id)
@@ -4104,11 +4189,20 @@ class BookshelfView(QWidget):
         return self._comics_for_folder_menu(folder_path)
 
     def _show_folder_menu(self, folder_path: str, gx: int, gy: int) -> None:
-        menu = themes.make_menu(self)
+        menu = themes.TileMenu(parent=self)
         folder_comics = (
             [] if self._show_hidden_mode
             else self._comics_for_folder_grouping(folder_path)
         )
+
+        if folder_comics:
+            self._add_reading_entries(menu, [c.id for c in folder_comics])
+            folder_scope = self._folder_menu_background_scope(folder_path)
+            menu.addAction("Set as background").triggered.connect(
+                lambda: self._set_background(
+                    self._effective_folder_cover(folder_path), folder_scope, folder_path=folder_path)
+            )
+            menu.addSeparator()
 
         # Series submenu
         series_menu = menu.addMenu("Series")
@@ -4141,7 +4235,7 @@ class BookshelfView(QWidget):
         )
 
         if self._show_hidden_mode:
-            menu.exec(QPoint(gx, gy))
+            menu.pop_up(gx, gy)
             return
 
         manual_shelves = [s for s in self._library.get_shelves() if s.kind == "manual"]
@@ -4163,13 +4257,6 @@ class BookshelfView(QWidget):
             )
         folder_scope = self._folder_menu_background_scope(folder_path)
         bg_noun = self._background_noun(folder_scope)
-        menu.addAction(f"Set as {bg_noun} background").triggered.connect(
-            lambda checked=False, fp=folder_path, scope=folder_scope: self._set_background(
-                self._effective_folder_cover(fp),
-                scope,
-                folder_path=fp,
-            )
-        )
         if self._scope_has_own_background(folder_scope):
             menu.addAction(f"Clear {bg_noun} background").triggered.connect(
                 lambda: self._clear_background(folder_scope)
@@ -4178,7 +4265,7 @@ class BookshelfView(QWidget):
         menu.addAction("Hide this folder").triggered.connect(
             lambda: self._hide_folder(folder_path)
         )
-        menu.exec(QPoint(gx, gy))
+        menu.pop_up(gx, gy)
 
     def _show_series_reading_settings(self, folder_path: str, folder_comics: list) -> None:
         series_names = sorted({c.series for c in folder_comics if c.series})
