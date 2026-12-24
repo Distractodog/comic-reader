@@ -75,8 +75,11 @@ try {
         & py -3.12 -m venv $Venv
         if ($LASTEXITCODE -ne 0) { throw "Python 3.12 was not found on this laptop" }
     }
-    Write-Host "Downloading what it needs. The first time takes a few minutes..."
-    & $Python -m pip install --disable-pip-version-check --quiet --only-binary=:all: -r (Join-Path $App "requirements.txt") "mcp==1.27.2"
+    Write-Host "Getting what it needs. The first time takes a few minutes..."
+    # The zip can bring the packages along, for a slow or unsteady connection.
+    $Brought = Join-Path $PSScriptRoot "packages"
+    $From = @(if (Test-Path $Brought) { "--no-index", "--find-links", $Brought })
+    & $Python -m pip install --disable-pip-version-check --quiet --only-binary=:all: @From -r (Join-Path $App "requirements.txt") "mcp==1.27.2"
     if ($LASTEXITCODE -ne 0) { throw "The download did not finish. Check the internet and run Setup again" }
 
     Push-Location (Join-Path $App "src")

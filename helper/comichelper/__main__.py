@@ -301,7 +301,14 @@ def running(port):
 
 def wait_for_dokusha(library):
     """Dokusha holds the other end of this pipe. Once it closes, finish the work at hand and stop."""
-    sys.stdin.read()
+    if os.name == 'nt':       # a waiting read would keep Windows from loading numpy and the rest, and freeze everything
+        import ctypes
+        import msvcrt
+        pipe = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+        while ctypes.windll.kernel32.PeekNamedPipe(pipe, None, 0, None, None, None):
+            time.sleep(1)
+    else:
+        sys.stdin.read()
     library.alone = True
 
 
