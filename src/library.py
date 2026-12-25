@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -151,6 +152,7 @@ def comic_name(comic) -> str:
     return names.clean(comic.file_path) if smart_names else names.stem(comic.file_path)
 
 
+@lru_cache(maxsize=40000)
 def folder_name(path: str) -> str:
     """The name shown for a folder."""
     return Path(path).name or path
@@ -160,6 +162,12 @@ def is_inside(path: str, folder: str) -> bool:
     """True for the folder itself and everything below it."""
     sep = "\\" if "\\" in folder else "/"
     return path == folder or path.startswith(folder.rstrip(sep) + sep)
+
+
+def _steps_below(path: str, folder: str) -> list[str]:
+    """The names of the folders on the way from *folder* down to *path*, which is inside it."""
+    sep = "\\" if "\\" in folder else "/"
+    return path[len(folder.rstrip(sep)) + 1:].split(sep) if path != folder else []
 
 
 def _parent_dir(file_path: str) -> str:
@@ -563,6 +571,9 @@ class Library:
             db_path = _default_db_path()
         self._gone: set[int] = set()
         self._kept: tuple = (None, {})
+        self._one_reader = threading.RLock()        # the refresh beside the window reads here too
+        self._named: list[str] | None = None        # the paths the names were made from
+        self._comics: dict[int, tuple] = {}         # id -> (its row, the comic made from it)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode = WAL")
@@ -586,15 +597,25 @@ class Library:
     def _keep(self, what, make):
         """What make() gave, until anything in the library changes. Reading and sorting
         thousands of comics for every page that is opened can be felt."""
-        state = self._conn.total_changes, self.data_version(), show_hidden
-        kept = self._kept
-        if kept[0] != state:
-            kept = self._kept = state, {}
-            if names.all_paths == self._all_paths:
-                names.forget()
-        if what not in kept[1]:
-            kept[1][what] = make()
-        return kept[1][what]
+        with self._one_reader:
+            state = self._conn.total_changes, self.data_version(), show_hidden
+            kept = self._kept
+            if kept[0] != state:
+                kept = self._kept = state, {}
+                if names.all_paths == self._all_paths and (paths := self._all_paths()) != self._named:
+                    self._named = paths
+                    names.forget()
+            if what not in kept[1]:
+                kept[1][what] = make()
+            return kept[1][what]
+
+    def _comic(self, row: sqlite3.Row) -> Comic:
+        """The comic of a row, made again only when something in the row is different."""
+        now, (before, comic) = tuple(row), self._comics.get(row["id"], (None, None))
+        if now != before:
+            comic = _row_to_comic(row)
+            self._comics[comic.id] = now, comic
+        return comic
 
     def _all_paths(self) -> list[str]:
         return [row[0] for row in self._conn.execute("SELECT file_path FROM comics")]
@@ -1033,7 +1054,7 @@ class Library:
         rows = self._conn.execute(
             f"SELECT * FROM comics WHERE hidden = 0 ORDER BY {sort_by} {order}"
         ).fetchall()
-        return [_row_to_comic(r) for r in rows]
+        return [self._comic(r) for r in rows]
 
     def comic_exists(self, file_path: str) -> bool:
         row = self._conn.execute(
@@ -1394,7 +1415,10 @@ class Library:
         first = next((c for c in inside if c.cover_path), None)
         if first is None:
             return None
-        between = [str(p) for p in Path(first.file_path).parents if str(p) != path and (not path or is_inside(str(p), path))]
+        between, place = [], _parent_dir(first.file_path)
+        while place != path and (not path or is_inside(place, path)) and place not in between:
+            between.append(place)
+            place = _parent_of(place)
         return next((overrides[p] for p in reversed(between) if p in overrides), first.cover_path)
 
     def _comic_tree(self) -> list[Comic]:
@@ -1965,7 +1989,7 @@ class Library:
             "   WHERE s.kind = 'manual'"
             " )"
         ).fetchall()
-        return _sort_comics([_row_to_comic(r) for r in rows if r["id"] not in self.gone], sort_by, order)
+        return _sort_comics([self._comic(r) for r in rows if r["id"] not in self.gone], sort_by, order)
 
     def get_unsorted_folders(self) -> list[Folder]:
         """Folders that still hold unsorted comics, counted by unsorted comics only.
@@ -2039,6 +2063,7 @@ class Library:
         roots = self.library_roots() if folder_path is None else []
         if len(roots) == 1:
             folder_path, roots = roots[0], []
+        sep = "\\" if "\\" in (folder_path or "") else "/"
         held: dict[str, list[Comic]] = {}
         child_of: dict[str, str | None] = {}
         for comic in comics:
@@ -2048,7 +2073,7 @@ class Library:
                 if folder_path is None:
                     child = next((root for root in roots if is_inside(parent, root)), None)
                 elif parent != folder_path and is_inside(parent, folder_path):
-                    child = str(Path(folder_path, Path(parent).relative_to(folder_path).parts[0]))
+                    child = folder_path.rstrip(sep) + sep + _steps_below(parent, folder_path)[0]
                 child_of[parent] = child
             if child_of[parent] is not None:
                 held.setdefault(child_of[parent], []).append(comic)
@@ -2084,7 +2109,7 @@ class Library:
 
         def place(folder: Folder) -> tuple:
             root = next(r for r in roots if is_inside(folder.path, r))
-            steps = ([folder_name(root)] if len(roots) > 1 else []) + list(Path(folder.path).relative_to(root).parts)
+            steps = ([folder_name(root)] if len(roots) > 1 else []) + _steps_below(folder.path, root)
             return len(steps), [natural_key(step) for step in steps]
 
         return sorted(self._as_folders(held), key=place)
@@ -2220,7 +2245,8 @@ class Library:
 
     def data_version(self) -> int:
         """Changes whenever another program writes to the library."""
-        return self._conn.execute("PRAGMA data_version").fetchone()[0]
+        with self._one_reader:      # two threads in the same statement get each other's answer
+            return self._conn.execute("PRAGMA data_version").fetchone()[0]
 
     def get_tag_counts(self) -> list[tuple[str, int]]:
         """Every tag with how many visible comics have it, alphabetically."""

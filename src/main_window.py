@@ -976,13 +976,16 @@ class _Sidebar(QWidget):
 
     def _apply_styles(self) -> None:
         c = self._theme
+
+        def style(widget, sheet: str) -> None:
+            if widget.styleSheet() != sheet:        # setting it is slow, even the same one
+                widget.setStyleSheet(sheet)
+
         # The sidebar itself stays transparent/click-through; the two boxes paint.
-        self.setStyleSheet("background: transparent;")
-        self._top_box.setStyleSheet("#SidebarTop { background: transparent; }")
-        self._panel.setStyleSheet(f"#SidebarPanel {{ background: {c['sidebar_bg']}; }}")
-        self._settings_separator.setStyleSheet(
-            f"background: {c['border']}; border: none;"
-        )
+        style(self, "background: transparent;")
+        style(self._top_box, "#SidebarTop { background: transparent; }")
+        style(self._panel, f"#SidebarPanel {{ background: {c['sidebar_bg']}; }}")
+        style(self._settings_separator, f"background: {c['border']}; border: none;")
         active_map = {
             id(self._btn_home): "library",
             id(self._btn_reading): "currently_reading",
@@ -1007,11 +1010,10 @@ class _Sidebar(QWidget):
             btn.setFont(themes.ui_font(14))
             btn.set_fg("#ffffff" if on else c["text"])
             # Background/hover/active only — the icon is painted by _RailButton.
-            btn.setStyleSheet(
-                f"QPushButton {{ border: none; background: {rest}; border-radius: 0; margin: 0; }}"
-                f"QPushButton:hover {{ background: {over}; }}"
-                f"QPushButton:hover:pressed {{ background: {down}; }}"
-            )
+            style(btn,
+                  f"QPushButton {{ border: none; background: {rest}; border-radius: 0; margin: 0; }}"
+                  f"QPushButton:hover {{ background: {over}; }}"
+                  f"QPushButton:hover:pressed {{ background: {down}; }}")
         self._search_input.look()
 
 
@@ -1035,6 +1037,10 @@ def _setup_comic_file_dialog(dialog: QFileDialog) -> None:
     ]
     dialog.setNameFilters(filters)
     dialog.selectNameFilter("All files (*)")
+
+
+_WATCHED = {QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Show, QEvent.Type.Hide,
+            QEvent.Type.Move, QEvent.Type.Resize}
 
 
 class MainWindow(QMainWindow):
@@ -1569,6 +1575,8 @@ class MainWindow(QMainWindow):
         self._set_gutter(False)
 
     def eventFilter(self, obj, event) -> bool:
+        if event.type() not in _WATCHED:        # every event of every widget comes through here
+            return False
         if event.type() == QEvent.Type.MouseButtonPress:
             if self._collapse_sidebar_if_click_outside(obj, event):
                 return True         # the click only closes the menu

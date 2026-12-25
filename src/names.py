@@ -67,12 +67,13 @@ def clean(path: str) -> str:
 
 def _clean(path: str) -> str:
     global _shared
-    if _shared is None:
+    shared = _shared        # the refresh beside the window may call forget() at any time
+    if shared is None:
         held = defaultdict(list)
         for other in all_paths() if all_paths else ():
             held[os.path.dirname(other)].append(stem(other))
-        _shared = {folder: same for folder, stems in held.items() if (same := shared_beginning(stems))}
-    own, same = stem(path), _shared.get(os.path.dirname(path), "")
+        shared = _shared = {folder: same for folder, stems in held.items() if (same := shared_beginning(stems))}
+    own, same = stem(path), shared.get(os.path.dirname(path), "")
     return (_plain(own[len(same):]) if own.lower().startswith(same) else "") or _plain(own)
 
 

@@ -49,6 +49,7 @@ from PyQt6.QtGui import (
     QTextLayout,
 )
 from PyQt6.QtWidgets import (
+    QApplication,
     QStackedWidget,
     QComboBox,
     QDialog,
@@ -174,6 +175,7 @@ _REORDER_HINT = QColor("#ababab")
 _REORDER_REFLOW_MS = 220
 _DRAG_THRESHOLD = 8
 DRAWN_TILES = 150
+KEPT_VIEWS = 4          # so many screens above and below, a page keeps its tiles
 _COMIC_FILE_MIME = "application/x-comic-reader-file-id"  # dragging a loose comic onto a shelf
 _GRID_REORDER_MIME = "application/x-comic-reader-reorder-key"
 
@@ -575,7 +577,8 @@ class _Tile(QWidget):
     def apply_cover(self, pixmap: QPixmap) -> None:
         """Set the (already-scaled) cover pixmap — called from the cover loader slot."""
         self._pixmap = pixmap
-        self.update()
+        self._cover_drawn = None        # what is on it stays as it was drawn
+        super().update()
 
     def fade_cover_in(self, delay_ms: int = 0) -> None:
         self._set_cover_opacity(0.0)
@@ -619,8 +622,9 @@ class _Tile(QWidget):
         """The cover and what is on it are each drawn once and then only copied: while a
         page moves or its background fades, every tile is painted for every frame."""
         dpr = self.devicePixelRatioF()
-        if self._rest_drawn is None or self._rest_drawn.devicePixelRatio() != dpr:
+        if self._cover_drawn is None or self._cover_drawn.devicePixelRatio() != dpr:
             self._cover_drawn = self._drawn(self._draw_cover, dpr)
+        if self._rest_drawn is None or self._rest_drawn.devicePixelRatio() != dpr:
             self._rest_drawn = self._drawn(self._paint, dpr)
         _keep_drawn(self)
         painter = QPainter(self)
@@ -1853,8 +1857,9 @@ class BookshelfView(QWidget):
         self._grid_item_keys: list[str] = []
 
         # Async cover loading — tiles render placeholders, covers fill in off-thread.
-        self._ordered_tiles: list[_Tile] = []
-        self._grid_items: list = []         # what the page shows; its last rows may have no tiles yet
+        self._tiles: dict[int, _Tile] = {}  # place in the page -> its tile, for those that have one
+        self._tile_box: QWidget | None = None       # as high as all rows, holds the tiles near the view
+        self._grid_items: list = []         # what the page shows
         self._grid_widget: QWidget | None = None
         self._reflow_anims: list[QPropertyAnimation] = []
         self._cover_loader: _CoverLoader | None = None
@@ -3154,6 +3159,8 @@ class BookshelfView(QWidget):
 
     def _drop_originals(self, jobs: list[dict]) -> None:
         self.comics_delete_requested.emit([j["comic"] for j in jobs])  # closes it in the reader
+        for loader in filter(None, (self._bg_loader, self._bg_other)):
+            loader.wait(3000)       # it may be reading that very file: Windows would not let it go
         problems = [p for j in jobs if (p := self.translator.drop_original(j))]
         if problems:
             QMessageBox.warning(self, "Original kept", "\n".join(dict.fromkeys(problems)))
@@ -3314,14 +3321,13 @@ class BookshelfView(QWidget):
             tile.set_selection_mode(True)
 
     def _select_all(self, on: bool) -> None:
-        self._make_rows()
-        for chosen, tiles in (
-            (self._selected_ids, self._comic_tiles),
-            (self._selected_folder_paths, self._folder_tiles),
-            (self._selected_shelf_ids, self._shelf_tiles),
+        for chosen, tiles, kind, name in (
+            (self._selected_ids, self._comic_tiles, Comic, "id"),
+            (self._selected_folder_paths, self._folder_tiles, Folder, "path"),
+            (self._selected_shelf_ids, self._shelf_tiles, Shelf, "id"),
         ):
             chosen.clear()
-            chosen.update(tiles if on else ())
+            chosen.update(getattr(i, name) for i in self._grid_items if on and isinstance(i, kind))
             for tile in tiles.values():
                 tile.set_selected(on)
                 tile.update()
@@ -3455,7 +3461,7 @@ class BookshelfView(QWidget):
             if row is not None:
                 row.deleteLater()
 
-        self._ordered_tiles = tiles
+        self._tiles, self._tile_box = dict(enumerate(tiles)), None
         row_layout: QHBoxLayout | None = None
         for i, tile in enumerate(tiles):
             if i % n_cols == 0:
@@ -3565,6 +3571,11 @@ class BookshelfView(QWidget):
         keys.insert(insert_idx, dragged_key)
         self._commit_grid_reorder(keys)
 
+    @property
+    def _ordered_tiles(self) -> list[_Tile]:
+        """The tiles there are, in the order of the page."""
+        return [self._tiles[i] for i in sorted(self._tiles)]
+
     def _n_cols(self) -> int:
         """Columns that fit now; also sizes the tiles so each row fills the view."""
         cols, changed = fit_tiles(self._scroll.viewport().width(), self._currently_reading_mode)
@@ -3640,7 +3651,8 @@ class BookshelfView(QWidget):
         n_cols = self._n_cols()
         self._last_n_cols = n_cols
 
-        self._grid_items = []
+        self._grid_items = []       # first: the scroll bar moves while the pages are exchanged
+        self._tiles, self._tile_box = {}, None
         _drawn_tiles.clear()
         old = self._grid_widget
         old.hide()
@@ -3664,7 +3676,6 @@ class BookshelfView(QWidget):
         self._folder_comic_ids = []
         self._grid_item_keys = []
         self._stop_cover_loader()
-        self._ordered_tiles = []
         self._header.set_search(self._search_query)
         self._sync_selection_header()
         if self._show_desk():
@@ -3838,45 +3849,52 @@ class BookshelfView(QWidget):
             return
 
         self._grid_items = items
-        self._rest = QWidget()
-        _transparent(self._rest)
-        layout.addWidget(self._rest)
+        self._tile_box = QWidget()
+        _transparent(self._tile_box)
+        self._tile_box.setFixedHeight(math.ceil(len(items) / n_cols) * (tile_height() + ROW_SPACING))
+        layout.addWidget(self._tile_box)
         layout.addStretch()
-        # Rows further down are made when the page gets there. In an order that can be
+        layout.activate()
+        # The other rows are made when the page gets there. In an order that can be
         # changed by dragging, every tile has to be there.
-        self._make_rows(None if self._can_reorder_grid() else self._scroll.viewport().height())
+        self._make_rows(0, None if self._can_reorder_grid() else self._scroll.viewport().height())
 
         self._start_cover_loader()
         self._apply_background()
 
-    def _make_rows(self, down_to: int | None = None) -> None:
-        """Make the tiles of the rows that begin above *down_to* on the page (None: all).
-        Until then an empty space as high as they are is in their place."""
-        have, items, cols = len(self._ordered_tiles), self._grid_items, max(1, self._last_n_cols)
-        if have >= len(items):
+    def _make_rows(self, top: int, end: int | None) -> None:
+        """Make the tiles of the rows between *top* and *end* (None: the last) on the page."""
+        box, items, cols = self._tile_box, self._grid_items, max(1, self._last_n_cols)
+        if box is None:
             return
         pitch = tile_height() + ROW_SPACING
-        rows = math.ceil(len(items) / cols)
-        want = rows if down_to is None else min(rows, max(1, math.ceil((down_to - GRID_MARGIN) / pitch)))
-        layout = self._grid_widget.layout()
-        self._rest.setFixedHeight((rows - max(want, have // cols)) * pitch)
-        self._rest.setVisible(want < rows)
-        if want * cols <= have:
+        first = max(0, (top - box.y()) // pitch) * cols
+        last = len(items) if end is None else max(cols, math.ceil((end - box.y()) / pitch) * cols)
+        for i in range(first, min(last, len(items))):
+            if i not in self._tiles:
+                tile = self._tiles[i] = self._make_tile(items[i])
+                tile.setParent(box)
+                tile.move(i % cols * (tile_width() + TILE_SPACING), i // cols * pitch)
+                tile.show()
+
+    def _drop_rows(self, top: int, end: int) -> None:
+        """Let go of the tiles outside of *top* and *end*, or a long page would get slow.
+        Not while a button is held: a tile may be being dragged."""
+        if self._tile_box is None or self._can_reorder_grid() or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
             return
-        for first in range(have, min(want * cols, len(items)), cols):
-            row = QWidget()
-            _transparent(row)
-            line = QHBoxLayout(row)
-            line.setContentsMargins(0, 0, 0, ROW_SPACING)
-            line.setSpacing(TILE_SPACING)
-            for item in items[first:first + cols]:
-                tile = self._make_tile(item)
-                self._ordered_tiles.append(tile)
-                line.addWidget(tile)
-            line.addStretch()
-            layout.insertWidget(layout.count() - 2, row)
-            row.show()          # now, not in the next round: its place is needed at once
-        layout.activate()
+        for i, tile in list(self._tiles.items()):
+            if self._tile_top(i) + tile.height() < top or self._tile_top(i) > end:
+                del self._tiles[i]
+                self._covers_asked.discard(i)
+                item = self._grid_items[i]
+                held, key = ((self._comic_tiles, item.id) if isinstance(tile, ComicTile) else
+                             (self._folder_tiles, item.path) if isinstance(tile, FolderTile) else
+                             (self._shelf_tiles, item.id))
+                if held.get(key) is tile:
+                    del held[key]
+                _drawn_tiles.pop(tile, None)
+                tile.hide()
+                tile.deleteLater()
 
     def _make_tile(self, item) -> _Tile:
         is_home = (
@@ -3936,7 +3954,7 @@ class BookshelfView(QWidget):
         return tile
 
     def _on_scrolled(self, top: int) -> None:
-        self._make_rows(top + self._scroll.viewport().height())
+        self._make_rows(top, top + self._scroll.viewport().height())
         self._ask_for_covers()
 
     def _start_cover_loader(self):
@@ -3951,17 +3969,18 @@ class BookshelfView(QWidget):
 
     def _load_visible_covers(self):
         """Load covers on screen and one screen around it, not thousands at once."""
+        view_h = self._scroll.viewport().height()
+        top = self._scroll.verticalScrollBar().value()
+        self._drop_rows(top - KEPT_VIEWS * view_h, top + KEPT_VIEWS * view_h)
         if self._cover_loader is not None and self._cover_loader.isRunning():
             self._cover_timer.start()
             return
-        view_h = self._scroll.viewport().height()
-        top = self._scroll.verticalScrollBar().value()
-        self._make_rows(top + 2 * view_h)
+        self._make_rows(top - view_h, top + 2 * view_h)
         jobs = []
-        for i, tile in enumerate(self._ordered_tiles):
+        for i, tile in sorted(self._tiles.items()):
             if i in self._covers_asked or not tile.cover_path:
                 continue
-            y = tile.mapTo(self._grid_widget, QPoint(0, 0)).y()
+            y = self._tile_top(i)
             if y > top + 2 * view_h:
                 break
             if y + tile.height() >= top - view_h:
@@ -3980,8 +3999,7 @@ class BookshelfView(QWidget):
     def _on_cover_ready(self, gen: int, index: int, image: QImage):
         if gen != self._cover_gen:
             return  # stale — grid was rebuilt
-        if 0 <= index < len(self._ordered_tiles):
-            tile = self._ordered_tiles[index]
+        if tile := self._tiles.get(index):
             tile.apply_cover(QPixmap.fromImage(image))
             wait = self._page_at - time.perf_counter()
             if wait > -1.0:     # a page that just came in: its covers fade in, one after another
@@ -5685,52 +5703,56 @@ class BookshelfView(QWidget):
     # ----- the keyboard in the grid -----
 
     def _on_tile_pressed(self, tile) -> None:
-        if tile in self._ordered_tiles:
-            self._focus_at = self._ordered_tiles.index(tile)
+        self._focus_at = next((i for i, one in self._tiles.items() if one is tile), self._focus_at)
         self._scroll.setFocus(Qt.FocusReason.MouseFocusReason)
         self._show_focus(False)
 
     def _show_focus(self, on: bool) -> None:
-        self._focus_shown = on and bool(self._ordered_tiles)
+        self._focus_shown = on and bool(self._tiles)
         if not self._focus_shown:
             self._focus_frame.hide()
             return
-        self._focus_at = max(0, min(self._focus_at, len(self._ordered_tiles) - 1))
-        tile = self._ordered_tiles[self._focus_at]
+        self._focus_at = max(0, min(self._focus_at, len(self._grid_items) - 1))
+        tile = self._tile_at(self._focus_at)
         self._focus_frame.setParent(self._grid_widget)
         self._focus_frame.setGeometry(
             QRect(tile.mapTo(self._grid_widget, QPoint(0, 0)), tile.size()).adjusted(-2, -2, 2, 2))
         self._focus_frame.show()
         self._focus_frame.raise_()
 
+    def _tile_at(self, index: int) -> _Tile:
+        if index not in self._tiles:
+            top = self._tile_box.y() + index // max(1, self._last_n_cols) * (tile_height() + ROW_SPACING)
+            self._make_rows(top, top + 1)
+        return self._tiles[index]
+
     def _tile_top(self, index: int) -> int:
-        return self._ordered_tiles[index].mapTo(self._grid_widget, QPoint(0, 0)).y()
+        return self._tile_at(index).mapTo(self._grid_widget, QPoint(0, 0)).y()
 
     def _tiles_in_view(self) -> list[int]:
         """Tiles that can be seen from top to bottom."""
         top = self._scroll.verticalScrollBar().value()
         end = top + self._scroll.viewport().height()
-        return [i for i, tile in enumerate(self._ordered_tiles)
+        return [i for i, tile in sorted(self._tiles.items())
                 if top <= self._tile_top(i) and self._tile_top(i) + tile.height() <= end]
 
     def _grid_key(self, key) -> bool:
         """Move between the tiles; the page jumps just far enough to show the row."""
-        tiles = self._ordered_tiles
-        if not tiles or not isinstance(tiles[0], _Tile):
+        if not self._tiles:
             return False
-        self._make_rows(None if key == Qt.Key.Key_End else self._tile_top(min(self._focus_at, len(tiles) - 1))
-                        + 3 * self._scroll.viewport().height())
-        K, last, cols, at = Qt.Key, len(tiles) - 1, max(1, self._last_n_cols), self._focus_at
+        K, last, cols = Qt.Key, len(self._grid_items) - 1, max(1, self._last_n_cols)
+        at = min(self._focus_at, last)
         if key in (K.Key_Return, K.Key_Enter, K.Key_Space):
             if self._focus_shown:
-                tiles[at]._toggle_selected() if self._selection_mode else tiles[at]._on_click()
+                tile = self._tile_at(at)
+                tile._toggle_selected() if self._selection_mode else tile._on_click()
             return True
         if key in (K.Key_PageDown, K.Key_PageUp):
             down = key == K.Key_PageDown
             seen = self._tiles_in_view() or [at]
             edge = seen[-1] if down else seen[0]
             if at == edge or (at > edge) == down:
-                rows = max(1, self._scroll.viewport().height() // (tiles[0].height() + ROW_SPACING))
+                rows = max(1, self._scroll.viewport().height() // (tile_height() + ROW_SPACING))
                 edge = at + (rows if down else -rows) * cols
             goal = edge
         elif key in (K.Key_Home, K.Key_End):
@@ -5750,8 +5772,8 @@ class BookshelfView(QWidget):
             bar.setValue(0)
         elif top < bar.value():
             bar.setValue(top - ROW_SPACING)
-        elif top + tiles[self._focus_at].height() > bar.value() + view:
-            bar.setValue(top + tiles[self._focus_at].height() + ROW_SPACING - view)
+        elif top + tile_height() > bar.value() + view:
+            bar.setValue(top + tile_height() + ROW_SPACING - view)
         self._show_focus(True)
         return True
 
@@ -5768,10 +5790,10 @@ class BookshelfView(QWidget):
             return False
         if obj is self._scroll:
             kind = event.type()
-            if kind == QEvent.Type.ShortcutOverride and event.key() in self._GRID_KEYS and self._ordered_tiles:
+            if kind == QEvent.Type.ShortcutOverride and event.key() in self._GRID_KEYS and self._tiles:
                 event.accept()
                 return True
-            if kind == QEvent.Type.KeyPress and event.key() in self._GRID_KEYS and self._ordered_tiles:
+            if kind == QEvent.Type.KeyPress and event.key() in self._GRID_KEYS and self._tiles:
                 return self._grid_key(event.key())
             if kind == QEvent.Type.FocusIn and event.reason() in (
                     Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
