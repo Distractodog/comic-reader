@@ -7,6 +7,7 @@ import math
 import random
 import sys
 import time
+from collections import OrderedDict
 from contextlib import closing
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
@@ -172,6 +173,7 @@ _PLACEHOLDER_FG = QColor("#b0a0a0")
 _REORDER_HINT = QColor("#ababab")
 _REORDER_REFLOW_MS = 220
 _DRAG_THRESHOLD = 8
+DRAWN_TILES = 150
 _COMIC_FILE_MIME = "application/x-comic-reader-file-id"  # dragging a loose comic onto a shelf
 _GRID_REORDER_MIME = "application/x-comic-reader-reorder-key"
 
@@ -489,6 +491,17 @@ class _MenuFrame(QWidget):
         painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
 
 
+_drawn_tiles: OrderedDict = OrderedDict()       # those painted last
+
+
+def _keep_drawn(tile: "_Tile") -> None:
+    """Only the tiles seen last keep their picture, or a long page would fill the memory."""
+    _drawn_tiles[tile] = None
+    _drawn_tiles.move_to_end(tile)
+    while len(_drawn_tiles) > DRAWN_TILES:
+        _drawn_tiles.popitem(last=False)[0].forget_drawn()
+
+
 class _Tile(QWidget):
     """Shared base for FolderTile and ComicTile."""
 
@@ -511,6 +524,13 @@ class _Tile(QWidget):
         self._drag_started = False
         self._scale = 1.0
         self._cover_opacity = 1.0
+        self._shrink: QTimer | None = None      # made at the first press: a page has many tiles
+        self._cover_drawn: QPixmap | None = None
+        self._rest_drawn: QPixmap | None = None
+        self._cover_fade: QVariantAnimation | None = None
+        self.refit()
+
+    def _make_press(self) -> None:
         self._shrink = QTimer(self, singleShot=True, interval=16)
         self._shrink.timeout.connect(lambda: self._set_scale(_PRESSED_SCALE))
         self._grow_wait = QTimer(self, singleShot=True, interval=180)
@@ -521,8 +541,6 @@ class _Tile(QWidget):
         self._grow.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._grow.valueChanged.connect(self._set_scale)
         self._grow_wait.timeout.connect(self._grow.start)
-        self._cover_fade: QVariantAnimation | None = None
-        self.refit()
 
     def ask_for_menu(self, signal, what, event) -> None:
         """The menu is closed again when this returns; the tile may be gone by then."""
@@ -572,62 +590,98 @@ class _Tile(QWidget):
 
     def _set_cover_opacity(self, value) -> None:
         self._cover_opacity = 1.0 if value is None else value
-        self.update()
+        super().update()
 
     def _set_scale(self, value) -> None:
         self._scale = value or 1.0
-        self.update()
+        super().update()
+
+    def update(self) -> None:
+        """Something about the tile is different: draw it again."""
+        self._cover_drawn = self._rest_drawn = None
+        super().update()
+
+    def forget_drawn(self) -> None:
+        self._cover_drawn = self._rest_drawn = None
+
+    def _drawn(self, paint, dpr: float) -> QPixmap:
+        pix = QPixmap(math.ceil(self.width() * dpr), math.ceil(self.height() * dpr))
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.translate(TILE_PAD, TILE_PAD)
+        paint(painter)
+        painter.end()
+        return pix
 
     def paintEvent(self, event):
+        """The cover and what is on it are each drawn once and then only copied: while a
+        page moves or its background fades, every tile is painted for every frame."""
+        dpr = self.devicePixelRatioF()
+        if self._rest_drawn is None or self._rest_drawn.devicePixelRatio() != dpr:
+            self._cover_drawn = self._drawn(self._draw_cover, dpr)
+            self._rest_drawn = self._drawn(self._paint, dpr)
+        _keep_drawn(self)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.save()
         if self._scale != 1.0:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.translate(self.width() / 2, self.height() / 2)
             painter.scale(self._scale, self._scale)
             painter.translate(-self.width() / 2, -self.height() / 2)
-        painter.translate(TILE_PAD, TILE_PAD)
-        self._paint(painter)
+        else:       # on whole pixels of the screen, at any scaling
+            m = painter.deviceTransform()
+            painter.translate((round(m.dx()) - m.dx()) / dpr, (round(m.dy()) - m.dy()) / dpr)
+        painter.setOpacity(self._cover_opacity)
+        painter.drawPixmap(0, 0, self._cover_drawn)
+        painter.setOpacity(1.0)
+        painter.drawPixmap(0, 0, self._rest_drawn)
         painter.restore()
         self._draw_hover_outline(painter)
 
     def _paint(self, painter: QPainter) -> None:
-        """Draw the tile with the cover's top left corner at (0, 0)."""
+        """Draw all but the cover, whose top left corner is at (0, 0)."""
         raise NotImplementedError
+
+    def _pixel_rows(self, painter: QPainter):
+        """Whole screen pixels, so the lines are equally thick at any scaling."""
+        m = painter.deviceTransform()
+        px, py, x0, y0 = m.m11() or 1.0, m.m22() or 1.0, m.dx(), m.dy()
+
+        def row(y: float, inset: float, color, high: int = 1) -> None:
+            left, right = round(x0 + inset * px), round(x0 + (TILE_W - inset) * px)
+            painter.fillRect(QRectF((left - x0) / px, (y - y0) / py, (right - left) / px, high / py),
+                             QColor(color))
+
+        return row, max(1, round(py)), y0, py
+
+    def _draw_stack(self, painter: QPainter) -> None:
+        if not self.stacked:
+            return
+        row, line, y0, py = self._pixel_rows(painter)
+        top = round(y0 + self._cover_rect().top() * py) - 3 * line * len(_STACK_EDGES)
+        for i, (dark, bright, inset) in enumerate(_STACK_EDGES):
+            y = top + 3 * line * i
+            row(y, inset, dark, 2 * line)
+            row(y + line, inset + 1, "#ffffff", line)
+            row(y + 2 * line, inset, bright, line)
 
     def _draw_cover(self, painter: QPainter) -> None:
         r = self._cover_rect()
-        if self.stacked:
-            # Whole screen pixels, so the lines are equally thick at any scaling.
-            m = painter.deviceTransform()
-            px, py, x0, y0 = m.m11() or 1.0, m.m22() or 1.0, m.dx(), m.dy()
-
-            def row(y: float, inset: float, color, high: int = 1) -> None:
-                left, right = round(x0 + inset * px), round(x0 + (TILE_W - inset) * px)
-                painter.fillRect(QRectF((left - x0) / px, (y - y0) / py, (right - left) / px, high / py),
-                                 QColor(color))
-
-            line = max(1, round(py))
-            top = round(y0 + r.top() * py) - 3 * line * len(_STACK_EDGES)
-            for i, (dark, bright, inset) in enumerate(_STACK_EDGES):
-                y = top + 3 * line * i
-                row(y, inset, dark, 2 * line)
-                row(y + line, inset + 1, "#ffffff", line)
-                row(y + 2 * line, inset, bright, line)
         if self._pixmap:        # it fades in over the bare ground, as in Cover
-            painter.setOpacity(self._cover_opacity)
             src = QRectF(self._pixmap.rect())
             if self.stacked:
                 src.setHeight(src.height() * r.height() / COVER_H)
             painter.drawPixmap(QRectF(r), self._pixmap, src)
-            if self.stacked:
-                self._draw_cover_edge(row, r, line, y0, py)
         elif self.cover_path:
             return              # nothing until the cover is loaded
         else:
             painter.fillRect(r, _COVER_BG)
-            if self.stacked:
-                self._draw_cover_edge(row, r, line, y0, py)
+        if self.stacked:
+            row, line, y0, py = self._pixel_rows(painter)
+            self._draw_cover_edge(row, r, line, y0, py)
+        if not self._pixmap:
             icons.draw(painter, "book", r.center().x(), r.center().y(), _PLACEHOLDER_FG, 28)
         # Fade the foot of the cover so the progress line and titles read clearly.
         fade_h = int(r.height() * (0.45 if OVERLAY else 0.3))
@@ -635,7 +689,6 @@ class _Tile(QWidget):
         fade.setColorAt(0, QColor(0, 0, 0, 0))
         fade.setColorAt(1, QColor(0, 0, 0, 235 if OVERLAY else 120))
         painter.fillRect(QRect(0, r.bottom() - fade_h, TILE_W, fade_h + 1), fade)
-        painter.setOpacity(1.0)
 
     @staticmethod
     def _draw_cover_edge(row, r: QRect, line: int, y0: float, py: float) -> None:
@@ -693,11 +746,11 @@ class _Tile(QWidget):
 
     def enterEvent(self, event):
         self._hovered = True
-        self.update()
+        super().update()
 
     def leaveEvent(self, event):
         self._hovered = False
-        self.update()
+        super().update()
 
     # ----- pressing: a tile opens when it is let go, like Cover -----
 
@@ -710,6 +763,8 @@ class _Tile(QWidget):
         self._pressed = self._hovered = True
         self._press_pos = event.position().toPoint()
         self._drag_started = False
+        if self._shrink is None:
+            self._make_press()
         self._grow_wait.stop()
         self._grow.stop()
         self._shrink.start()
@@ -790,7 +845,7 @@ class FolderTile(_Tile):
         self.setAcceptDrops(enabled)
 
     def _paint(self, painter: QPainter) -> None:
-        self._draw_cover(painter)
+        self._draw_stack(painter)
         self._draw_read_ratio_progress(
             painter, self._folder.read_count, self._folder.comic_count
         )
@@ -926,7 +981,7 @@ class ComicTile(_Tile):
             return False
 
     def _paint(self, painter: QPainter) -> None:
-        self._draw_cover(painter)
+        self._draw_stack(painter)
         if self._comic.hidden:
             painter.fillRect(self._cover_rect(), QColor(0, 0, 0, 160))
         self._draw_progress(painter)
@@ -1096,7 +1151,7 @@ class ShelfTile(_Tile):
         self.setAcceptDrops(not enabled)
 
     def _paint(self, painter: QPainter) -> None:
-        self._draw_cover(painter)
+        self._draw_stack(painter)
         self._draw_read_ratio_progress(
             painter, self._read_count, self._comic_count
         )
@@ -1799,6 +1854,7 @@ class BookshelfView(QWidget):
 
         # Async cover loading — tiles render placeholders, covers fill in off-thread.
         self._ordered_tiles: list[_Tile] = []
+        self._grid_items: list = []         # what the page shows; its last rows may have no tiles yet
         self._grid_widget: QWidget | None = None
         self._reflow_anims: list[QPropertyAnimation] = []
         self._cover_loader: _CoverLoader | None = None
@@ -1868,7 +1924,7 @@ class BookshelfView(QWidget):
         self._cover_timer.setInterval(30)
         self._cover_timer.timeout.connect(self._load_visible_covers)
         self._covers_asked = set()
-        self._scroll.verticalScrollBar().valueChanged.connect(self._ask_for_covers)
+        self._scroll.verticalScrollBar().valueChanged.connect(self._on_scrolled)
         self._scroll.verticalScrollBar().rangeChanged.connect(self._ask_for_covers)
         self._wheel = SmoothWheelScroller(self._scroll)
         self._scroll_line = OverlayScrollBar(self._scroll)
@@ -3258,6 +3314,7 @@ class BookshelfView(QWidget):
             tile.set_selection_mode(True)
 
     def _select_all(self, on: bool) -> None:
+        self._make_rows()
         for chosen, tiles in (
             (self._selected_ids, self._comic_tiles),
             (self._selected_folder_paths, self._folder_tiles),
@@ -3573,7 +3630,6 @@ class BookshelfView(QWidget):
         )
 
     def _repopulate(self):
-        names.forget()
         scope = self._display_order_scope()
         if self._last_order_scope is not None and scope != self._last_order_scope:
             self._cancel_order_edit(silent=True, repopulate=False)
@@ -3584,6 +3640,8 @@ class BookshelfView(QWidget):
         n_cols = self._n_cols()
         self._last_n_cols = n_cols
 
+        self._grid_items = []
+        _drawn_tiles.clear()
         old = self._grid_widget
         old.hide()
         old.deleteLater()
@@ -3779,91 +3837,107 @@ class BookshelfView(QWidget):
             layout.addStretch()
             return
 
-        row_widget: QWidget | None = None
-        row_layout: QHBoxLayout | None = None
-
-        for i, item in enumerate(items):
-            if i % n_cols == 0:
-                if row_layout is not None:
-                    row_layout.addStretch()
-                row_widget = QWidget()
-                _transparent(row_widget)
-                row_layout = QHBoxLayout(row_widget)
-                row_layout.setContentsMargins(0, 0, 0, ROW_SPACING)
-                row_layout.setSpacing(TILE_SPACING)
-                layout.addWidget(row_widget)
-
-            is_home = (
-                not self._show_hidden_mode
-                and not self._currently_reading_mode
-                and not self._bookmarks_mode
-                and not self._tags_mode
-                and not self._page
-                and not self._search_query
-                and self._current_shelf_id is None and self._current_folder is None
-            )
-            reorder_ok = self._can_reorder_grid()
-            if isinstance(item, Shelf):
-                shelf_comics = self._library.get_comics_in_shelf(item.id)
-                if self._status_filter:
-                    shelf_comics = [c for c in shelf_comics if self._passes_filter(c)]
-                cover = self._shelf_tile_cover(item, shelf_comics)
-                read_count = sum(1 for c in shelf_comics if c.read_status == "read")
-                tile = ShelfTile(
-                    item, cover, len(shelf_comics), read_count,
-                    selected=item.id in self._selected_shelf_ids,
-                )
-                tile.shelf_opened.connect(self.show_shelf)
-                tile.menu_requested.connect(self._on_shelf_context_menu)
-                tile.file_comic_requested.connect(self._file_comic_into_shelf)
-                tile.set_selection_mode(self._selection_mode)
-                tile.shelf_select_toggled.connect(self._toggle_shelf_selection)
-                tile.set_file_drop_enabled(is_home and not self._selection_mode)
-                tile.set_reorder_enabled(reorder_ok)
-                if reorder_ok:
-                    tile.reorder_requested.connect(self._reorder_grid_items)
-                self._shelf_tiles[item.id] = tile
-            elif isinstance(item, Folder):
-                tile = FolderTile(item, selected=item.path in self._selected_folder_paths)
-                if self._search_query:
-                    tile.opened.connect(self._open_folder_from_search)
-                elif self._current_shelf_id is not None:
-                    tile.opened.connect(self._show_shelf_folder)
-                else:
-                    tile.opened.connect(self._show_comics)
-                tile.menu_requested.connect(self._on_folder_context_menu)
-                tile.set_selection_mode(self._selection_mode)
-                tile.folder_select_toggled.connect(self._toggle_folder_selection)
-                tile.set_reorder_enabled(reorder_ok)
-                if reorder_ok:
-                    tile.reorder_requested.connect(self._reorder_grid_items)
-                self._folder_tiles[item.path] = tile
-            else:
-                tile = ComicTile(item, selected=item.id in self._selected_ids)
-                tile.opened.connect(self.comic_opened)
-                tile.select_toggled.connect(self._toggle_selection)
-                tile.shelf_action_requested.connect(self._on_comic_context_menu)
-                tile.set_selection_mode(self._selection_mode)
-                tile.set_reorder_enabled(reorder_ok)
-                if reorder_ok:
-                    tile.reorder_requested.connect(self._reorder_grid_items)
-                if is_home:
-                    # Loose comic on the home grid — drag it onto a shelf to file it.
-                    tile.set_file_drag_enabled(not reorder_ok)
-                self._comic_tiles[item.id] = tile
-                tile.set_note(self.translator.short(item.id))
-
-            tile.pressed_at.connect(self._on_tile_pressed)
-            self._ordered_tiles.append(tile)
-            row_layout.addWidget(tile)
-
-        if row_layout is not None:
-            row_layout.addStretch()
-
+        self._grid_items = items
+        self._rest = QWidget()
+        _transparent(self._rest)
+        layout.addWidget(self._rest)
         layout.addStretch()
+        # Rows further down are made when the page gets there. In an order that can be
+        # changed by dragging, every tile has to be there.
+        self._make_rows(None if self._can_reorder_grid() else self._scroll.viewport().height())
 
         self._start_cover_loader()
         self._apply_background()
+
+    def _make_rows(self, down_to: int | None = None) -> None:
+        """Make the tiles of the rows that begin above *down_to* on the page (None: all).
+        Until then an empty space as high as they are is in their place."""
+        have, items, cols = len(self._ordered_tiles), self._grid_items, max(1, self._last_n_cols)
+        if have >= len(items):
+            return
+        pitch = tile_height() + ROW_SPACING
+        rows = math.ceil(len(items) / cols)
+        want = rows if down_to is None else min(rows, max(1, math.ceil((down_to - GRID_MARGIN) / pitch)))
+        layout = self._grid_widget.layout()
+        self._rest.setFixedHeight((rows - max(want, have // cols)) * pitch)
+        self._rest.setVisible(want < rows)
+        if want * cols <= have:
+            return
+        for first in range(have, min(want * cols, len(items)), cols):
+            row = QWidget()
+            _transparent(row)
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, ROW_SPACING)
+            line.setSpacing(TILE_SPACING)
+            for item in items[first:first + cols]:
+                tile = self._make_tile(item)
+                self._ordered_tiles.append(tile)
+                line.addWidget(tile)
+            line.addStretch()
+            layout.insertWidget(layout.count() - 2, row)
+            row.show()          # now, not in the next round: its place is needed at once
+        layout.activate()
+
+    def _make_tile(self, item) -> _Tile:
+        is_home = (
+            not self._show_hidden_mode
+            and not self._currently_reading_mode
+            and not self._bookmarks_mode
+            and not self._tags_mode
+            and not self._page
+            and not self._search_query
+            and self._current_shelf_id is None and self._current_folder is None
+        )
+        reorder_ok = self._can_reorder_grid()
+        if isinstance(item, Shelf):
+            shelf_comics = self._library.get_comics_in_shelf(item.id)
+            if self._status_filter:
+                shelf_comics = [c for c in shelf_comics if self._passes_filter(c)]
+            cover = self._shelf_tile_cover(item, shelf_comics)
+            read_count = sum(1 for c in shelf_comics if c.read_status == "read")
+            tile = ShelfTile(
+                item, cover, len(shelf_comics), read_count,
+                selected=item.id in self._selected_shelf_ids,
+            )
+            tile.shelf_opened.connect(self.show_shelf)
+            tile.menu_requested.connect(self._on_shelf_context_menu)
+            tile.file_comic_requested.connect(self._file_comic_into_shelf)
+            tile.set_selection_mode(self._selection_mode)
+            tile.shelf_select_toggled.connect(self._toggle_shelf_selection)
+            tile.set_file_drop_enabled(is_home and not self._selection_mode)
+            self._shelf_tiles[item.id] = tile
+        elif isinstance(item, Folder):
+            tile = FolderTile(item, selected=item.path in self._selected_folder_paths)
+            if self._search_query:
+                tile.opened.connect(self._open_folder_from_search)
+            elif self._current_shelf_id is not None:
+                tile.opened.connect(self._show_shelf_folder)
+            else:
+                tile.opened.connect(self._show_comics)
+            tile.menu_requested.connect(self._on_folder_context_menu)
+            tile.set_selection_mode(self._selection_mode)
+            tile.folder_select_toggled.connect(self._toggle_folder_selection)
+            self._folder_tiles[item.path] = tile
+        else:
+            tile = ComicTile(item, selected=item.id in self._selected_ids)
+            tile.opened.connect(self.comic_opened)
+            tile.select_toggled.connect(self._toggle_selection)
+            tile.shelf_action_requested.connect(self._on_comic_context_menu)
+            tile.set_selection_mode(self._selection_mode)
+            if is_home:
+                # Loose comic on the home grid — drag it onto a shelf to file it.
+                tile.set_file_drag_enabled(not reorder_ok)
+            self._comic_tiles[item.id] = tile
+            tile.set_note(self.translator.short(item.id))
+        tile.set_reorder_enabled(reorder_ok)
+        if reorder_ok:
+            tile.reorder_requested.connect(self._reorder_grid_items)
+        tile.pressed_at.connect(self._on_tile_pressed)
+        return tile
+
+    def _on_scrolled(self, top: int) -> None:
+        self._make_rows(top + self._scroll.viewport().height())
+        self._ask_for_covers()
 
     def _start_cover_loader(self):
         """A new grid is up: load the covers near the visible part."""
@@ -3882,6 +3956,7 @@ class BookshelfView(QWidget):
             return
         view_h = self._scroll.viewport().height()
         top = self._scroll.verticalScrollBar().value()
+        self._make_rows(top + 2 * view_h)
         jobs = []
         for i, tile in enumerate(self._ordered_tiles):
             if i in self._covers_asked or not tile.cover_path:
@@ -5643,6 +5718,8 @@ class BookshelfView(QWidget):
         tiles = self._ordered_tiles
         if not tiles or not isinstance(tiles[0], _Tile):
             return False
+        self._make_rows(None if key == Qt.Key.Key_End else self._tile_top(min(self._focus_at, len(tiles) - 1))
+                        + 3 * self._scroll.viewport().height())
         K, last, cols, at = Qt.Key, len(tiles) - 1, max(1, self._last_n_cols), self._focus_at
         if key in (K.Key_Return, K.Key_Enter, K.Key_Space):
             if self._focus_shown:
@@ -5704,6 +5781,7 @@ class BookshelfView(QWidget):
         if obj is self._scroll.viewport():
             if event.type() == QEvent.Type.Resize:
                 self._apply_background()
+                self._on_scrolled(self._scroll.verticalScrollBar().value())
             elif self._can_reorder_grid():
                 et = event.type()
                 if et == QEvent.Type.DragMove:

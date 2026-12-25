@@ -24,6 +24,7 @@ COMIC_FILES = {
 }
 
 all_paths = None                    # callable() -> the paths of all comics, set by the library
+_cleaned: dict[str, str] = {}
 _shared: dict[str, str] | None = None       # folder -> the beginning that is left out
 
 
@@ -31,6 +32,7 @@ def forget() -> None:
     """Comics came or went."""
     global _shared
     _shared = None
+    _cleaned.clear()
 
 
 def stem(path) -> str:
@@ -57,6 +59,13 @@ def shared_beginning(stems: list[str]) -> str:
 
 def clean(path: str) -> str:
     """The name of a comic, without its ending."""
+    name = _cleaned.get(path)
+    if name is None:
+        name = _cleaned[path] = _clean(path)
+    return name
+
+
+def _clean(path: str) -> str:
     global _shared
     if _shared is None:
         held = defaultdict(list)
