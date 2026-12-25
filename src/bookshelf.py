@@ -4616,6 +4616,14 @@ class BookshelfView(QWidget):
                 lambda: self._set_background(
                     self._effective_folder_cover(folder_path), folder_scope, folder_path=folder_path)
             )
+            above, place = [], folder_path
+            while place := self._library.parent_in_tree(place):
+                above.append(place)
+            if above:
+                cover_menu = menu.addMenu("Use as cover for")
+                for place in above:
+                    cover_menu.addAction(themes.menu_text(Path(place).name)).triggered.connect(
+                        lambda checked=False, p=place: self._use_folder_as_cover(folder_path, p))
 
         tile_menu, menu = menu, menu.addMenu("More")
         series_menu = menu.addMenu("Series")
@@ -4825,6 +4833,18 @@ class BookshelfView(QWidget):
             f"Folder “{folder_name}” now uses the cover from “{shown}”",
             4000,
         )
+
+    def _use_folder_as_cover(self, folder_path: str, place: str) -> None:
+        """Give *place*, a folder above, the cover of *folder_path*. It stays until another is chosen."""
+        cover = self._effective_folder_cover(folder_path)
+        if not cover:
+            self.window().statusBar().showMessage("This folder has no cover yet", 4000)
+            return
+        self._library.set_folder_cover(place, cover)
+        self._library.went_into(place)
+        self._nav_transition(self._repopulate)
+        self.window().statusBar().showMessage(
+            f"Folder “{Path(place).name}” now keeps the cover of “{Path(folder_path).name}”", 4000)
 
     def _set_folder_cover_from_image(self, folder_path: str):
         from thumbnails import folder_cover_path_for, generate_thumbnail_from_image

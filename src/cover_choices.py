@@ -84,7 +84,7 @@ def take_over(library, state: Path | None = None) -> int:
         comic = comics.get(same(path))
         if (place is not None and comic and comic.cover_path and os.path.isfile(comic.cover_path)
                 and library.get_folder_cover(place) is None):
-            library.set_folder_cover(place, comic.cover_path)
+            library.set_folder_cover(place, comic.cover_path, kept=False)
             done += 1
     return done
 

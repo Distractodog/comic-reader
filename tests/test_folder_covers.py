@@ -7,10 +7,12 @@ import zipfile
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import test_tags_and_mcp as base
 import cover_choices
 import helper_pages
+import themes
 from library import Library
 from main_window import MainWindow
 from PyQt6.QtGui import QImage
@@ -55,6 +57,54 @@ class Covers(unittest.TestCase):
         self.lib.set_folder_cover(str(HOME / "Mixed"), self.cover["m"])     # its own comic was chosen
         self.lib.went_into(str(HOME / "Mixed" / "In"))
         self.assertEqual((self.tiles(), self.inside()), ({"Many": "b1", "Mixed": "m"}, "m"))
+
+    def test_a_chosen_cover_stays(self):
+        many, a, b = (str(HOME / p) for p in ("Many", "Many/A", "Many/B"))
+        w = MainWindow()
+        self.addCleanup(w.close)
+        w.show()
+        base.spin(0.3)
+        shelf = w._bookshelf
+        shelf._show_comics(many)
+        shelf._use_folder_as_cover(b, many)
+        base.spin(0.5)
+        self.assertEqual(Path(shelf._folder_backdrop).stem, "b1")
+        shelf._show_comics(a)
+        self.lib.went_into(a)
+        self.assertEqual((self.tiles()["Many"], self.inside("Many")), ("b1", "b1"))
+        again = Library()                       # and after the next start
+        self.addCleanup(again.close)
+        again.went_into(a)
+        self.assertEqual(Path(again.folder_picture(many)[0]).stem, "b1")
+        copy = HOME / "library.json"
+        self.lib.export_to_json(copy)
+        self.lib.clear_folder_cover(many)       # Reset cover: it follows again
+        self.lib.went_into(a)
+        self.assertEqual(self.tiles()["Many"], "a1")
+        self.lib.import_from_json(copy)
+        self.lib.went_into(a)
+        self.assertEqual(self.tiles()["Many"], "b1")
+
+    def test_the_menu_offers_the_folders_above(self):
+        w = MainWindow()
+        self.addCleanup(w.close)
+        w.show()
+        base.spin(0.3)
+        shelf, seen = w._bookshelf, []
+
+        def pop_up(menu, *_):
+            subs = {x.text(): x.menu() for x in menu.actions() if x.menu()}
+            seen.append(subs.get("Use as cover for"))
+            if seen[-1]:
+                self.assertEqual([x.text() for x in seen[-1].actions()], ["Many"])
+                seen[-1].actions()[0].trigger()
+
+        with mock.patch.object(themes.TileMenu, "pop_up", pop_up):
+            shelf._show_folder_menu(str(HOME / "Many" / "B"), 0, 0)
+            shelf._show_folder_menu(str(HOME / "Many"), 0, 0)
+        self.assertEqual((seen[1], self.tiles()["Many"]), (None, "b1"))
+        self.lib.went_into(str(HOME / "Many" / "A"))
+        self.assertEqual(self.tiles()["Many"], "b1")
 
     def test_the_background_follows(self):
         w = MainWindow()

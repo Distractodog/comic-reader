@@ -805,6 +805,11 @@ class Library:
                 self._conn.execute("ALTER TABLE comics ADD COLUMN spread INTEGER")
             self._conn.execute("PRAGMA user_version = 23")
             self._conn.commit()
+        if version < 24:        # 1: chosen by hand, so going into other folders leaves it alone
+            if "kept" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(folder_covers)")}:
+                self._conn.execute("ALTER TABLE folder_covers ADD COLUMN kept INTEGER NOT NULL DEFAULT 0")
+            self._conn.execute("PRAGMA user_version = 24")
+            self._conn.commit()
 
     def _migrate_v22_webtoon_fraction(self) -> None:
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(comics)")}
@@ -1399,12 +1404,17 @@ class Library:
         ).fetchone()
         return row["cover_path"] if row else None
 
-    def set_folder_cover(self, folder_path: str, cover_path: str) -> None:
+    def _kept_covers(self) -> set[str]:
+        return self._keep("kept covers", lambda: {
+            r[0] for r in self._conn.execute("SELECT folder_path FROM folder_covers WHERE kept = 1")})
+
+    def set_folder_cover(self, folder_path: str, cover_path: str, kept: bool = True) -> None:
+        """*kept*: chosen by hand, so it stays whichever folder is gone into."""
         with self.transaction() as cur:
             cur.execute(
-                "INSERT INTO folder_covers (folder_path, cover_path) VALUES (?, ?)"
-                " ON CONFLICT(folder_path) DO UPDATE SET cover_path = excluded.cover_path",
-                (folder_path, cover_path),
+                "INSERT INTO folder_covers (folder_path, cover_path, kept) VALUES (?, ?, ?)"
+                " ON CONFLICT(folder_path) DO UPDATE SET cover_path = excluded.cover_path, kept = excluded.kept",
+                (folder_path, cover_path, int(kept)),
             )
 
     def _picture_of(self, path: str, inside: list[Comic], overrides: dict[str, str]) -> str | None:
@@ -1438,17 +1448,20 @@ class Library:
 
     def went_into(self, folder_path: str) -> None:
         """As in Cover: a folder of folders shows the one last gone into. One with a
-        picture of its own (a comic lying in it, an image) keeps that."""
+        picture of its own (chosen by hand, a comic lying in it, an image) keeps that."""
         cover, _ = self.folder_picture(folder_path)
         overrides, home, place = self._folder_cover_overrides(), self.home_folder() or "", folder_path
         while cover and os.path.isfile(cover) and place and place != home:
             place = self.parent_in_tree(place) or home
+            if place in self._kept_covers():
+                cover = self.folder_picture(place)[0]
+                continue
             if place in overrides:
                 comic = self.folder_picture(place)[1]
                 if comic is None or _parent_dir(comic.file_path) == place:
                     cover = overrides[place]
             if overrides.get(place) != cover:
-                self.set_folder_cover(place, cover)
+                self.set_folder_cover(place, cover, kept=False)
 
     def clear_folder_cover(self, folder_path: str) -> None:
         with self.transaction() as cur:
@@ -2813,10 +2826,10 @@ class Library:
             })
 
         folder_covers = self._conn.execute(
-            "SELECT folder_path, cover_path FROM folder_covers ORDER BY folder_path"
+            "SELECT folder_path, cover_path, kept FROM folder_covers ORDER BY folder_path"
         ).fetchall()
         payload["folder_covers"] = [
-            {"folder_path": r["folder_path"], "cover_path": r["cover_path"]}
+            {"folder_path": r["folder_path"], "cover_path": r["cover_path"], "kept": bool(r["kept"])}
             for r in folder_covers
         ]
 
@@ -2998,9 +3011,9 @@ class Library:
                 if not folder_path or not cover_path:
                     continue
                 cur.execute(
-                    "INSERT INTO folder_covers (folder_path, cover_path) VALUES (?, ?)"
-                    " ON CONFLICT(folder_path) DO UPDATE SET cover_path = excluded.cover_path",
-                    (folder_path, cover_path),
+                    "INSERT INTO folder_covers (folder_path, cover_path, kept) VALUES (?, ?, ?)"
+                    " ON CONFLICT(folder_path) DO UPDATE SET cover_path = excluded.cover_path, kept = excluded.kept",
+                    (folder_path, cover_path, int(bool(cover.get("kept")))),
                 )
                 stats["folder_covers"] += 1
 
