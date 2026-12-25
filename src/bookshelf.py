@@ -5243,7 +5243,7 @@ class BookshelfView(QWidget):
             for path in folders:
                 cover, comic = self._library.folder_picture(path)
                 file = comic.file_path if comic else cover
-                if file and file not in self._no_picture and Path(on_disk(file)).is_file():
+                if file and file not in self._no_picture and Path(on_disk(file)).exists():
                     self._random_backdrop = file
                     break
         return self._random_backdrop

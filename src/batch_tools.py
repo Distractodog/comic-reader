@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+import names
 from archive_handler import open_comic
 from library import Comic, Library
 
@@ -70,7 +71,7 @@ def _metadata_filename(comic: Comic) -> str:
     if comic.title:
         parts.append(comic.title)
     if not parts:
-        parts.append(Path(comic.file_path).stem)
+        parts.append(names.stem(comic.file_path))
     return _safe_filename(" - ".join(parts))
 
 
@@ -110,7 +111,7 @@ def plan_rename_from_metadata(comics: list[Comic]) -> BatchPlan:
     plan = BatchPlan(operation="rename")
     for comic in comics:
         src = Path(comic.file_path)
-        target = src.with_name(_metadata_filename(comic) + src.suffix.lower())
+        target = src.with_name(_metadata_filename(comic) + ("" if src.is_dir() else src.suffix.lower()))
         if target == src:
             plan.skipped.append((comic.file_path, "Already matches metadata"))
             continue

@@ -10,26 +10,26 @@ from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 import cover_choices
 from app_info import app_settings
-from archive_handler import open_comic
+from archive_handler import comic_size, comics_in, is_picture_folder, open_comic, pictures_in
 from comicinfo import parse_comicinfo
 from epub_book import EpubBook, is_text_epub
 from library import Library, ReadingSettings, enrich_series_metadata
 from long_paths import on_disk, shown
+from names import COMIC_FILES
 from thumbnails import (
     generate_thumbnail,
     generate_thumbnail_from_bytes,
     thumbnail_path_for,
 )
 
-SCANNABLE_EXTENSIONS = {
-    ".cbz", ".cbr", ".cb7", ".cbt", ".pdf", ".epub",
-    ".zip", ".rar", ".7z", ".tar",
-}
+SCANNABLE_EXTENSIONS = COMIC_FILES
 
 
 def _cloud_only(path: Path) -> bool:
     """True for OneDrive files whose contents are not on this computer.
     Reading one would download it, so the scan leaves them alone."""
+    if Path(on_disk(path)).is_dir():
+        path = path / pictures_in(path)[0]
     flags = getattr(Path(on_disk(path)).stat(), "st_file_attributes", 0)
     return bool(flags & (0x400000 | 0x1000))  # RECALL_ON_DATA_ACCESS, OFFLINE
 
@@ -130,15 +130,6 @@ class LibraryRefresher(QThread):
         moved = self._library.follow_renamed_files()
         if self._find_gone() or moved:
             self.changed.emit()
-        for flag, take in (("took_covers_from_cover", cover_choices.take_over),
-                           ("took_progress_from_cover", cover_choices.take_over_progress)):
-            if not app_settings().value(flag, False, type=bool):
-                try:
-                    if take(self._library):
-                        app_settings().setValue(flag, True)
-                        self.changed.emit()
-                except Exception:
-                    pass        # Cover's files are not as expected: Dokusha keeps what it has
         for folder in self._library.library_roots():
             if self.isInterruptionRequested():
                 return
@@ -159,6 +150,16 @@ class LibraryRefresher(QThread):
             scanner.run()
             if told[1]:
                 self.changed.emit()
+        for flag, take in (("took_covers_from_cover", cover_choices.take_over),
+                           ("took_progress_from_cover_2", cover_choices.take_over_progress),      # 2: folders of pictures too
+                           ("took_favorites_from_cover", cover_choices.take_over_favorites)):
+            if not app_settings().value(flag, False, type=bool):
+                try:
+                    if take(self._library):
+                        app_settings().setValue(flag, True)
+                        self.changed.emit()
+                except Exception:
+                    pass        # Cover's files are not as expected: Dokusha keeps what it has
 
     def _find_gone(self) -> bool:
         there: dict[str, bool] = {}
@@ -215,13 +216,10 @@ class LibraryScanner(QObject):
             comic_paths = [
                 Path(shown(p.resolve()))
                 for p in self._paths
-                if Path(on_disk(p)).is_file() and p.suffix.lower() in SCANNABLE_EXTENSIONS
+                if Path(on_disk(p)).is_file() and p.suffix.lower() in SCANNABLE_EXTENSIONS or is_picture_folder(p)
             ]
         else:
-            comic_paths = [
-                Path(shown(p)) for p in Path(on_disk(self._folder, always=True)).rglob("*")
-                if p.is_file() and p.suffix.lower() in SCANNABLE_EXTENSIONS
-            ]
+            comic_paths = [Path(p) for p in comics_in(self._folder)]
         total = len(comic_paths)
 
         for i, path in enumerate(comic_paths):
@@ -239,7 +237,7 @@ class LibraryScanner(QObject):
                         "Always keep on this device, then scan again.",
                     ))
                     continue
-                size = Path(on_disk(path)).stat().st_size
+                size = comic_size(path)
             except OSError as e:
                 result.errors.append((str(path), str(e)))
                 continue
@@ -276,7 +274,7 @@ class LibraryScanner(QObject):
             try:
                 page_count, meta, cover_bytes = _probe(path)
                 meta = enrich_series_metadata(str(path), meta)
-                file_size = Path(on_disk(path)).stat().st_size
+                file_size = comic_size(path)
                 source_folder = (
                     str(path.parent)
                     if self._paths is not None

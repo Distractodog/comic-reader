@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import motion
+import names
 from app_info import APP_DISPLAY_NAME, app_settings
 
 from PyQt6.QtCore import (
@@ -2505,7 +2506,7 @@ class MainWindow(QMainWindow):
 
     def _finish_open_comic(self, path: str, images: dict | None = None) -> None:
         self._settings.setValue("last_dir", str(Path(path).parent))
-        title = Path(path).stem
+        title = names.stem(path)
         self._set_reading_title(title)
         self._reader_bar.set_comic_tools_visible(True)
         # Reset session state

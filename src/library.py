@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import names
+from archive_handler import comic_size, is_picture_folder, pictures_in
 from long_paths import on_disk, shown
 
 
@@ -146,7 +147,7 @@ def comic_name(comic) -> str:
     """The name shown for a comic (or a bookmark's comic), and the one it is sorted by."""
     if stored_titles and comic.title:
         return comic.title
-    return names.clean(comic.file_path) if smart_names else Path(comic.file_path).stem
+    return names.clean(comic.file_path) if smart_names else names.stem(comic.file_path)
 
 
 def folder_name(path: str) -> str:
@@ -241,7 +242,7 @@ def enrich_series_metadata(file_path: str, meta: dict) -> dict:
     """Fill series / issue from the filename when ComicInfo did not provide them."""
     if meta.get("series"):
         return meta
-    stem = Path(file_path).stem
+    stem = names.stem(file_path)
     series, number = _infer_series_name_from_stem(stem)
     if not series:
         return meta
@@ -254,7 +255,7 @@ def enrich_series_metadata(file_path: str, meta: dict) -> dict:
 
 def _comic_series_sort_key(c: Comic) -> tuple:
     """Sort key for comics within a series — issue # first, then filename order."""
-    stem = Path(c.file_path).stem
+    stem = names.stem(c.file_path)
     nat = _natural_sort_key(stem)
     if c.series_number is not None:
         return (0, c.series_number, nat)
@@ -326,7 +327,9 @@ def compute_content_signature(file_path: str) -> str:
     chunk = 64 * 1024
     h = hashlib.sha256()
     file_path = on_disk(file_path)
-    size = Path(file_path).stat().st_size
+    size = comic_size(file_path)
+    if os.path.isdir(file_path):
+        file_path = os.path.join(file_path, pictures_in(file_path)[0])
     h.update(str(size).encode("ascii"))
     with open(file_path, "rb") as f:
         h.update(f.read(chunk))
@@ -1118,11 +1121,11 @@ class Library:
         for folder, gone in lost.items():
             new: dict[int, list[Path]] = {}
             for p in Path(on_disk(folder, always=True)).iterdir():
-                if p.is_file() and os.path.normcase(shown(p)) not in known:
-                    new.setdefault(p.stat().st_size, []).append(Path(shown(p)))
+                if (p.is_file() or is_picture_folder(p)) and os.path.normcase(shown(p)) not in known:
+                    new.setdefault(comic_size(p), []).append(Path(shown(p)))
             for r in gone:
                 same = [p for p in new.get(r["file_size"], ())
-                        if p.suffix.lower() == Path(r["file_path"]).suffix.lower()]
+                        if Path(on_disk(p)).is_dir() or p.suffix.lower() == Path(r["file_path"]).suffix.lower()]
                 if len(same) > 1:  # equal sizes: the one that shares most of the name
                     same.sort(key=lambda p: -len(os.path.commonprefix([p.name, Path(r["file_path"]).name])))
                     first, second = (len(os.path.commonprefix([p.name, Path(r["file_path"]).name])) for p in same[:2])
@@ -1636,7 +1639,7 @@ class Library:
             series = comic.series
             number = comic.series_number
             if not series:
-                series, number = _infer_series_name_from_stem(Path(comic.file_path).stem)
+                series, number = _infer_series_name_from_stem(names.stem(comic.file_path))
             if not series:
                 continue
             candidates.setdefault(series, []).append((comic, number))
@@ -1645,7 +1648,7 @@ class Library:
             comic, inferred = item
             if comic.series_number is not None:
                 return _comic_series_sort_key(comic)
-            stem = Path(comic.file_path).stem
+            stem = names.stem(comic.file_path)
             nat = _natural_sort_key(stem)
             if inferred is not None:
                 return (0, inferred, nat)

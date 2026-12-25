@@ -22,6 +22,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage
 
 from long_paths import on_disk, shown
+from names import COMIC_FILES
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tiff", ".tif"}
 
@@ -465,16 +466,47 @@ class EPUBReader(_ArchiveReader):
         return images
 
 
+def pictures_in(folder) -> list[str]:
+    """The names of the pictures lying in a folder, in reading order."""
+    return sorted((f for f in os.listdir(on_disk(folder))
+                   if Path(f).suffix.lower() in IMAGE_EXTENSIONS and not f.startswith("._")), key=_natural_sort_key)
+
+
+def comics_in(folder) -> list[str]:
+    """Every comic below a folder: files, and folders of loose pictures. Fewer than three
+    pictures, or pictures beside comic files, are only cover art."""
+    root, found, holds = on_disk(folder, always=True), [], set()
+    for where, folders, files in os.walk(root, topdown=False):
+        own = [os.path.join(where, f) for f in files if os.path.splitext(f)[1].lower() in COMIC_FILES]
+        found += own
+        if own or any(os.path.join(where, f) in holds for f in folders):
+            holds.add(where)
+        elif (where != root and sum(os.path.splitext(f)[1].lower() in IMAGE_EXTENSIONS and not f.startswith("._") for f in files) >= 3
+              and not any(p.lower().startswith(("$", "__macosx")) for p in Path(os.path.relpath(where, root)).parts)):
+            found.append(where)
+    return sorted(map(shown, found))
+
+
+def is_picture_folder(path) -> bool:
+    path = on_disk(path)
+    return os.path.isdir(path) and len(pictures_in(path)) >= 3 and not any(
+        os.path.splitext(f)[1].lower() in COMIC_FILES for _, _, files in os.walk(path) for f in files)
+
+
+def comic_size(path) -> int:
+    """Bytes of a comic file, or of all pictures in a folder."""
+    path = on_disk(path)
+    if os.path.isdir(path):
+        return sum(os.path.getsize(os.path.join(path, f)) for f in pictures_in(path))
+    return os.path.getsize(path)
+
+
 class ImageFolderReader(_ArchiveReader):
     """For loose image files in a folder."""
 
     def __init__(self, folder_path: str):
         super().__init__(folder_path)
-        names = [
-            f for f in os.listdir(folder_path)
-            if Path(f).suffix.lower() in IMAGE_EXTENSIONS
-        ]
-        self.pages = sorted(names, key=_natural_sort_key)
+        self.pages = pictures_in(folder_path)
 
     def _read_page(self, index: int) -> bytes:
         with open(os.path.join(self.file_path, self.pages[index]), "rb") as f:

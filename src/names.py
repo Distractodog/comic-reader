@@ -18,6 +18,11 @@ from functools import lru_cache
 SHARED = 0.9        # so many files of a folder begin alike
 FEWEST = 4          # files in a folder; in smaller ones Cover leaves the names whole
 
+COMIC_FILES = {
+    ".cbz", ".cbr", ".cb7", ".cbt", ".pdf", ".epub",
+    ".zip", ".rar", ".7z", ".tar",
+}
+
 all_paths = None                    # callable() -> the paths of all comics, set by the library
 _shared: dict[str, str] | None = None       # folder -> the beginning that is left out
 
@@ -26,6 +31,13 @@ def forget() -> None:
     """Comics came or went."""
     global _shared
     _shared = None
+
+
+def stem(path) -> str:
+    """The file's name without its ending. A folder of pictures has none: "Vol. 2" stays whole."""
+    name = os.path.basename(str(path))
+    start, ending = os.path.splitext(name)
+    return start if ending.lower() in COMIC_FILES else name
 
 
 def _plain(stem: str) -> str:
@@ -49,12 +61,10 @@ def clean(path: str) -> str:
     if _shared is None:
         held = defaultdict(list)
         for other in all_paths() if all_paths else ():
-            folder, name = os.path.split(other)
-            held[folder].append(os.path.splitext(name)[0])
+            held[os.path.dirname(other)].append(stem(other))
         _shared = {folder: same for folder, stems in held.items() if (same := shared_beginning(stems))}
-    folder, name = os.path.split(path)
-    stem, same = os.path.splitext(name)[0], _shared.get(folder, "")
-    return (_plain(stem[len(same):]) if stem.lower().startswith(same) else "") or _plain(stem)
+    own, same = stem(path), _shared.get(os.path.dirname(path), "")
+    return (_plain(own[len(same):]) if own.lower().startswith(same) else "") or _plain(own)
 
 
 @lru_cache(maxsize=20000)

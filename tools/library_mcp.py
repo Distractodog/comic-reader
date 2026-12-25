@@ -36,6 +36,7 @@ from app_info import APP_INTERNAL_NAME, APP_ORGANIZATION  # noqa: E402
 QCoreApplication.setOrganizationName(APP_ORGANIZATION)
 QCoreApplication.setApplicationName(APP_INTERNAL_NAME)
 
+import names  # noqa: E402
 from archive_handler import open_comic  # noqa: E402
 from library import Library, _default_db_path  # noqa: E402
 from mcp.server.fastmcp import FastMCP, Image  # noqa: E402
@@ -72,7 +73,7 @@ def _app_is_running() -> bool:
 
 
 def _title(c) -> str:
-    return c.title or Path(c.file_path).stem
+    return c.title or names.stem(c.file_path)
 
 
 def _brief(c) -> dict:
@@ -584,7 +585,7 @@ def get_comic_page(
         comic = lib.get_comic_by_id(comic_id)
     if comic is None:
         raise ValueError(f"No comic with id {comic_id}")
-    if not Path(comic.file_path).is_file():
+    if not Path(comic.file_path).exists():
         raise ValueError(f"File is missing from disk: {comic.file_path}")
 
     with open_comic(comic.file_path) as reader:

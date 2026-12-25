@@ -140,6 +140,16 @@ class Covers(unittest.TestCase):
         read = datetime.fromisoformat(self.lib.get_comic(str(HOME / "Many/A/a1.cbz")).last_read)
         self.assertEqual(read.astimezone().replace(tzinfo=None), datetime(2026, 12, 1, 21, 12, 58, 812905))
 
+    def test_favorites_come_along(self):
+        self.lib.set_favorites([self.lib.get_comic(str(HOME / "Mixed/m.cbz")).id], True)
+        with tempfile.TemporaryDirectory() as state:
+            with closing(sqlite3.connect(Path(state, "_books.db"))) as db:
+                db.execute("CREATE TABLE Book (FullPath TEXT, IsFavorite INT)")
+                db.executemany("INSERT INTO Book VALUES (?, ?)", [(str(HOME / f), f in FILES[:2]) for f in (*FILES, "Gone/x.cbz")])
+                db.commit()
+            self.assertEqual([cover_choices.take_over_favorites(self.lib, Path(state)) for _ in range(2)], [2, 0])
+        self.assertEqual({Path(c.file_path).stem for c in self.lib.get_all_comics() if c.favorite}, {"a1", "a2", "m"})
+
 
 setUpModule = base.setUpModule
 
