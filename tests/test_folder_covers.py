@@ -1,6 +1,7 @@
 """A folder's cover is also the background inside it, as in Cover. Run: python -m unittest discover tests"""
 import sqlite3
 import tempfile
+import time
 import unittest
 import zipfile
 from contextlib import closing
@@ -136,6 +137,37 @@ class Covers(unittest.TestCase):
         shelf._show_comics(str(HOME / "Mixed"))
         base.spin(1.8)
         self.assertEqual((Path(shelf._bg_key[0]).stem, back._share), ("m", 1.0))
+
+    def test_the_picture_waits_for_a_slow_page(self):
+        path = HOME / FILES[0]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(path, "w") as z:
+            z.write(self.cover[path.stem], "1.png")
+        self.addCleanup(path.unlink)
+        w = MainWindow()
+        self.addCleanup(w.close)
+        w.show()
+        base.spin(1.8)
+        shelf, page = w._bookshelf, w._settings_view
+        moving = lambda: shelf._page_wait.isActive() or shelf._page_anim.state() == shelf._page_anim.State.Running
+        shelf.show_translations()
+        base.spin(0.25)                                 # the old picture is gone
+        time.sleep(0.8)                                 # a computer that is busy
+        seen = []
+        while moving():
+            seen.append(shelf._bg_label._share)
+            base.spin(0.01)
+        self.assertEqual((len(seen) > 5, max(seen)), (True, 0.0))
+        base.spin(1.2)
+        self.assertEqual(shelf._bg_label._share, 1.0)
+        w._open_settings()
+        seen = []
+        while page._opened:
+            seen.append(page._ground_fade.state() == page._ground_fade.State.Running)
+            base.spin(0.01)
+        self.assertEqual((len(seen) > 5, any(seen)), (True, False))
+        base.spin(1.2)
+        self.assertEqual((page._ground.isNull(), page._ground_fade.currentValue()), (False, 1.0))
 
     def test_choices_are_taken_over_from_cover(self):
         with tempfile.TemporaryDirectory() as state:

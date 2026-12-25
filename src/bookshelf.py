@@ -1906,7 +1906,7 @@ class BookshelfView(QWidget):
         self._bg_label = _Backdrop(self)
         self._bg_label.hide()
         self._bg_come = QTimer(self, singleShot=True)
-        self._bg_come.timeout.connect(self._bg_label.arrive)
+        self._bg_come.timeout.connect(self._picture_in)
 
         self._nav_overlay = QLabel(self._scroll)
         self._nav_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -2645,6 +2645,13 @@ class BookshelfView(QWidget):
         self._page_anim.setStartValue(float(way))
         self._set_page_y(way)
         self._page_anim.start()
+
+    def _picture_in(self) -> None:
+        """The page should be there now. A slow one is waited for."""
+        if self._page_wait.isActive() or self._page_anim.state() == QVariantAnimation.State.Running:
+            self._bg_come.start(20)
+        else:
+            self._bg_label.arrive()
 
     def _set_page_y(self, y: int) -> None:
         self._page_y = y

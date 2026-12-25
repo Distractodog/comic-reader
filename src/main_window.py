@@ -3595,6 +3595,7 @@ class MainWindow(QMainWindow):
         self._mend_timer.stop()
         self._cover_mender.requestInterruption()
         self._refresher.stop()
+        self._refresher.last = float("inf")     # Windows can call the window active once more while it goes
         self._cover_mender.wait()
         self._bookshelf.stop_backdrop()
         self._bookshelf.translator.stop()

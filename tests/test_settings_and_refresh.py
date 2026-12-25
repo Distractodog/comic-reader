@@ -1,6 +1,7 @@
 """The settings page, its controls, and the quiet refresh. Run: python -m unittest discover tests"""
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import test_tags_and_mcp as base
 import controls
@@ -8,7 +9,7 @@ import prefs
 import settings_view
 from library_scanner import LibraryRefresher
 from main_window import MainWindow
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QEvent, QPoint, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
@@ -69,6 +70,23 @@ class Page(unittest.TestCase):
         base.spin(0.2)
         self.assertNotEqual(field.value(), before)
         field.choose(before)
+
+
+class Closing(unittest.TestCase):
+    def test_no_refresh_once_the_library_is_closed(self):
+        """Windows can call the window active once more while it is being closed. An
+        error in the refresh, for want of a library, would be a crash."""
+        w = MainWindow()
+        w.show()
+        base.spin(0.3)
+        w._refresher.last = -1000       # it is a while since the last look
+        prefs.set_value(prefs.AUTO_REFRESH, True)
+        self.addCleanup(prefs.set_value, prefs.AUTO_REFRESH, False)
+        with mock.patch.object(w, "isActiveWindow", return_value=True), mock.patch.object(w._refresher, "start") as start:
+            w.close()
+            start.reset_mock()
+            QApplication.sendEvent(w, QEvent(QEvent.Type.ActivationChange))
+        start.assert_not_called()
 
 
 class Refresh(base.Base):

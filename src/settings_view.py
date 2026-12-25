@@ -564,6 +564,8 @@ class SettingsView(QWidget):
                 self._body.show()
             if part >= 1:
                 self._opened = 0.0
+                if not self._ground.isNull():
+                    self._ground_fade.start()
             else:
                 busy = True
         if self._change is not None:
@@ -621,7 +623,7 @@ class SettingsView(QWidget):
         """The picture behind this page. It fades in."""
         self._ground = picture or QPixmap()
         self._ground_fade.stop()
-        if picture:
+        if picture and not self._opened:    # else it waits until the page is there
             self._ground_fade.start()
         self.update()
 
@@ -637,7 +639,7 @@ class SettingsView(QWidget):
             p.drawPixmap(0, 0, self._old)
             return
         p.fillRect(self.rect(), QColor(themes.active()["app_bg"]))
-        if self._ground.isNull():
+        if self._ground.isNull() or self._opened:
             return
         p.setOpacity(self._ground_fade.currentValue())
         p.drawPixmap(self.rect(), self._ground)
