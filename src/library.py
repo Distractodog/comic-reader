@@ -1413,6 +1413,12 @@ class Library:
                 (current_page, frac, status, now, comic_id),
             )
 
+    def set_progress(self, rows: list[tuple[int, str, str, int]]) -> None:
+        """Page, status, when it was read and comic id, for many comics at once."""
+        with self.transaction() as cur:
+            cur.executemany("UPDATE comics SET current_page = ?, current_page_fraction = 0, read_status = ?,"
+                            " last_read = ? WHERE id = ?", rows)
+
     def set_read_status(self, comic_id: int, status: str) -> None:
         if status not in ("unread", "in_progress", "read"):
             raise ValueError(f"Invalid read_status: {status!r}")

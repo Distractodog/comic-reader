@@ -180,6 +180,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 self.reply(library.memory.ask(question, series, library.tagging.list))
                 return
+            if self.path == '/talk':
+                self.reply(library.memory.talk.so_far(int(sent.get('seen', 0))))
+                return
             if self.path == '/drop':
                 with library.lock:
                     series = library.with_pages()

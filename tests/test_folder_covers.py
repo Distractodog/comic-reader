@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import zipfile
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 import test_tags_and_mcp as base
@@ -119,6 +120,25 @@ class Covers(unittest.TestCase):
             self.assertEqual(cover_choices.take_over(self.lib, Path(state)), 4)
         self.assertEqual((self.inside(), self.tiles()), ("b2", {"Many": "b2", "Mixed": "i"}))
         self.assertEqual(self.tiles("Many"), {"A": "a2", "B": "b2"})
+
+    def test_reading_goes_on_where_cover_was(self):
+        when = "2026-12-01 21:12:58.8129054"
+        books = [("Many/A/a1.cbz", 1, 1, when), ("Many/A/a2.cbz", 2, 2, when), ("Many/B/b1.cbz", 0, 0, None),
+                 ("Many/B/b2.cbz", 0, 2, when), ("Mixed/m.cbz", 1, 1, "2020-01-01 10:00:00.0000000"),
+                 ("Mixed/In/i.cbz", 9, 1, when), ("Gone/x.cbz", 1, 1, when)]
+        self.lib.update_progress(self.lib.get_comic(str(HOME / "Mixed/m.cbz")).id, 2)      # read here since
+        with tempfile.TemporaryDirectory() as state:
+            with closing(sqlite3.connect(Path(state, "_books.db"))) as db:
+                db.execute("CREATE TABLE Book (FullPath TEXT, CurrentPage INT, Status INT, DateLastRead BIGINT)")
+                db.executemany("INSERT INTO Book VALUES (?, ?, ?, ?)", [(str(HOME / f), *rest) for f, *rest in books])
+                db.commit()
+            self.assertEqual(cover_choices.take_over_progress(self.lib, Path(state)), 4)
+            self.assertEqual(cover_choices.take_over_progress(self.lib, Path(state)), 0)
+        now = {Path(c.file_path).stem: (c.current_page, c.read_status) for c in self.lib.get_all_comics()}
+        self.assertEqual(now, {"a1": (1, "in_progress"), "a2": (2, "read"), "b1": (0, "unread"), "b2": (0, "read"),
+                               "m": (2, "read"), "i": (2, "in_progress")})
+        read = datetime.fromisoformat(self.lib.get_comic(str(HOME / "Many/A/a1.cbz")).last_read)
+        self.assertEqual(read.astimezone().replace(tzinfo=None), datetime(2026, 12, 1, 21, 12, 58, 812905))
 
 
 setUpModule = base.setUpModule

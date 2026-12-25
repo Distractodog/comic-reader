@@ -5,7 +5,7 @@ The last request is kept as parts (see search.py). A short follow-up changes tho
 from dataclasses import replace
 import re
 
-from . import chat, collect, search
+from . import chat, collect, search, talk
 from .search import Part
 
 RESET = r'^\W*(?:start over|start again|start fresh|new topic|new chat|new search|reset|clear|clear all|forget (?:it|that|all that|everything)|never ?mind)\W*$'
@@ -31,10 +31,13 @@ ASIDE = ('where', 'compare', 'size')                                            
 class Memory:
     def __init__(self):
         self.lists = {}          # the comics behind each "Make a folder" form, so later questions do not change it
+        self.talk = talk.Talk()
         self.forget()
 
     def forget(self):
         self.request, self.shown, self.past, self.asked = None, [], [], ''
+        self.talking = False     # the last answer came from the AI, so "why" is about that
+        self.talk.forget()
 
     def ask(self, question, library, taglist=None):
         shelf, last = search.Shelf(library, taglist), self.request
@@ -53,6 +56,16 @@ class Memory:
             return self.show(self.past.pop(), shelf)
         if re.search(BEFORE, question, re.I):
             return chat.reply(f'You last asked: "{asked}".' if asked else 'You have not asked anything yet.', parts=last.parts if last else ())
+        if sum_ := talk.worked_out(question):
+            return chat.reply(sum_)
+        talking, self.talking = self.talking, False
+        new = search.read(question, shelf, last)
+        if (talking and re.search(f'{DOUBT}|{MORE}', question, re.I) or talk.about_life(question, new, talking)) and not self.plain(question, talking):
+            if not talk.awake():
+                return {**chat.lost(question, new.unknown, shelf, False), 'offline': True}
+            self.talking = True
+            self.talk.ask(question)
+            return chat.reply('', talk=True)
         if re.search(DOUBT, question, re.I):
             looked = '; '.join(p.text for p in last.parts) if last and last.parts else 'everything in your folders'
             return chat.reply(f'That came from your file names, folder names and page counts. I looked for: {looked}. If that is not what you meant, tell me what to change.', parts=last.parts if last else ())
@@ -63,7 +76,6 @@ class Memory:
             return said
         if self.shown and (nth := re.search(NTH, question, re.I)):
             return self.nth(nth[1].casefold(), shelf)
-        new = search.read(question, shelf, last)
         if last and not new.parts and (limits := last.of('pages')) and (n := re.search(r'\b(?:it|that|to|about)\s+(\d+)\W*$', question, re.I)):      # "make it 40" after "under 20 pages"
             low, high = limits[0].value
             new.parts = [Part('pages', (low and int(n[1]) + (low != high and high is None), high and int(n[1]) - (low is None)))]
@@ -81,6 +93,10 @@ class Memory:
         if not re.search(f'{LEAD}|{SWAP}|{ADD}|{THOSE}|{IT}', question, re.I) and new.parts and not search.pick(shelf, together.parts).items and search.pick(shelf, new.parts).items:
             together = new                           # just a name, and it does not fit what is on screen
         return self.show(together, shelf)
+
+    def plain(self, question, talking):
+        """Hello, thanks, help, and what is said about the comics on screen have their own answers."""
+        return re.search(f'{chat.HELLO}|{chat.THANKS}|{chat.HELP}', question, re.I) or self.shown and re.search(NTH, question, re.I) or self.request and not talking and re.search(f'{THOSE}|{IT}|{SWAP}|{LEAD}|{DOUBT}|{MORE}', question, re.I) and not re.search(talk.ALWAYS, question, re.I)
 
     def listed(self, library, taglist=None):
         """The files of the comics on screen."""

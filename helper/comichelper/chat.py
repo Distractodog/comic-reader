@@ -363,15 +363,15 @@ def examples(shelf):
     return (some + ['which series are incomplete'])[:3]
 
 
-def lost(question, unknown, shelf):
+def lost(question, unknown, shelf, sort=True):
     """Nothing in the message meant anything here: say so, and show what would."""
     offline, near = False, ''
-    if len(search.words(question).split()) >= 4 and not unknown:
+    if sort and len(search.words(question).split()) >= 4 and not unknown:
         try:
             near = KINDS[json.loads(ask_model([{'role': 'system', 'content': ROUTER}, {'role': 'user', 'content': question}], SCHEMA, 30))['kind']]
         except (OSError, ValueError, KeyError, TypeError):
             offline = True
-    offers = ([near] if near else []) + examples(shelf)
+    offers = ([near] if near else [f'Tell me about {unknown[0]}'] if unknown and sort else []) + examples(shelf)
     text = f'I found nothing called {listed((chr(34) + w + chr(34) for w in unknown), "or")}: no folder, author, tag or comic name has it.' if unknown else 'I did not understand that.'
     return reply(f'{text} You could try: {"; ".join(offers[:3])}.', offers=offers, offline=offline)
 
@@ -380,7 +380,7 @@ def small_talk(question, shelf):
     """Messages that are not about finding comics, or None."""
     if re.search(HELLO, question, re.I) or re.search(HELP, question, re.I) or not question.strip():
         offers = examples(shelf)
-        return reply(('Hello. ' if re.search(HELLO, question, re.I) else '') + 'I can list comics by folder, author, length, tag or words in the name, find gaps in series, copies and similar titles, and copy a list into a new folder. '
+        return reply(('Hello. ' if re.search(HELLO, question, re.I) else '') + 'Ask me anything. I can also list comics by folder, author, length, tag or words in the name, find gaps in series, copies and similar titles, and copy a list into a new folder. '
                      f'You could try: {"; ".join(offers)}.', offers=offers)
     if re.search(THANKS, question, re.I):
         return reply('You are welcome.')

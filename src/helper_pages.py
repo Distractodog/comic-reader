@@ -349,7 +349,7 @@ class Page(QWidget):
 
 
 class AskPage(Page):
-    """Questions about the library, and the comics that answer them."""
+    """Questions about the library, with the comics that answer them, and about anything else."""
 
     opened = pyqtSignal(str)  # another page
     FIRST = 18
@@ -357,7 +357,7 @@ class AskPage(Page):
     def __init__(self, helper, shelf, parent=None):
         super().__init__(helper, shelf, parent)
         self._fresh, self._busy, self._parts = True, False, None
-        self._hello = _text("Type what you are after, or start with one of the buttons. Asking never changes your comics.")
+        self._hello = _text("Ask for comics in your library, or ask anything else. Asking never changes your comics.")
         self._state = _text("", soft=True)
         self.add(self._hello, self._state)
         bottom = QWidget()
@@ -365,7 +365,7 @@ class AskPage(Page):
         box.setContentsMargins(24, 12, 24, 16)
         box.setSpacing(10)
         box.addWidget(_chips(QUICK, self.ask))
-        self.question = _field(hint="Try: horror and school, not comedy, under 40 pages")
+        self.question = _field(hint="Try: horror under 40 pages, or: what does isekai mean?")
         self.question.setFixedHeight(38)
         self.question.returnPressed.connect(lambda: self.ask(self.question.text()))
         self._send = _button("Ask", lambda: self.ask(self.question.text()), True)
@@ -417,9 +417,13 @@ class AskPage(Page):
 
     def _answer(self, a: dict, head, answer) -> None:
         self._fresh = False
+        if a.get("talk"):
+            answer.setText("Thinking")
+            self._listen(answer)
+            return
         answer.setText(a["text"])
         if a.get("offline"):
-            self.add(_text("The local AI is not running, so I matched this by keywords.", soft=True))
+            self.add(_text("The AI on this computer is not running, so I can only answer questions about your comics.", soft=True))
         if a.get("parts"):
             ids = {p["text"] + "  \u00d7": p for p in a["parts"]}
             self._parts = _chips(ids, lambda n: self.ask(f"Leave out \u201c{ids[n]['text']}\u201d", ids[n]["id"]))
@@ -439,6 +443,26 @@ class AskPage(Page):
             self.add(_row(_button("Tidy up names", lambda: self.opened.emit("tidy"))))
         self._ready()
         self._to(head)
+
+    def _listen(self, answer, seen: int = 0) -> None:
+        """The AI writes its answer word by word."""
+        def heard(t):
+            if t["text"]:
+                answer.setText(t["text"])
+            if not t["done"]:
+                self._listen(answer, len(t["text"]))
+                return
+            if t["failed"]:
+                stopped("The AI on this computer stopped before it was done. Try again in a minute.")
+                return
+            self.add(_text("Written by the AI on this computer. It can be wrong.", 12, soft=True))
+            self._ready()
+
+        def stopped(words):
+            self.add(_text(words, soft=True))
+            self._ready()
+
+        self.helper.call("/talk", {"seen": seen}, heard, stopped, owner=self)
 
     def _more(self, cards: list) -> None:
         line = _row(_button(f"Show {len(cards)} more", lambda: (line.hide(), self.add(*(self._card(c) for c in cards)))))

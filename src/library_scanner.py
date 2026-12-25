@@ -130,13 +130,15 @@ class LibraryRefresher(QThread):
         moved = self._library.follow_renamed_files()
         if self._find_gone() or moved:
             self.changed.emit()
-        if not app_settings().value("took_covers_from_cover", False, type=bool):
-            try:
-                if cover_choices.take_over(self._library):
-                    app_settings().setValue("took_covers_from_cover", True)
-                    self.changed.emit()
-            except Exception:
-                pass            # Cover's files are not as expected: the folders keep their first comic
+        for flag, take in (("took_covers_from_cover", cover_choices.take_over),
+                           ("took_progress_from_cover", cover_choices.take_over_progress)):
+            if not app_settings().value(flag, False, type=bool):
+                try:
+                    if take(self._library):
+                        app_settings().setValue(flag, True)
+                        self.changed.emit()
+                except Exception:
+                    pass        # Cover's files are not as expected: Dokusha keeps what it has
         for folder in self._library.library_roots():
             if self.isInterruptionRequested():
                 return
