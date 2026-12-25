@@ -1,9 +1,14 @@
 """The window's own title bar and the line at the side. Run: python -m unittest discover tests"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import test_tags_and_mcp as base
-from PyQt6.QtCore import QPoint
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QVBoxLayout, QWidget
 import title_bar
@@ -113,6 +118,107 @@ class InTheWindow(unittest.TestCase):
                 seen[kind, down] = button.grab().toImage().pixelColor(2, 2).name()
         self.assertEqual(seen, {("back", False): "#2d2d2d", ("back", True): "#292929",
                                 ("fullscreen", False): "#e6e6e6", ("fullscreen", True): "#cccccc"})
+
+    def test_out_of_full_screen_it_is_maximized_again(self):
+        w, state = self.w, Qt.WindowState
+        self.addCleanup(w.showNormal)       # the next window starts as this one was closed
+        w.setWindowState(state.WindowMaximized)
+        w._toggle_window_fullscreen()
+        w.setWindowState(state.WindowFullScreen)    # what is left after minimizing and coming back
+        w._toggle_window_fullscreen()
+        self.assertEqual(w.windowState(), state.WindowMaximized)
+
+    @unittest.skipUnless(title_bar.WANTED, "Windows only")
+    def test_one_back_arrow_and_it_keeps_the_full_screen(self):
+        w = self.w
+        self.addCleanup(w.showNormal)
+        shelf, settings = w._bookshelf, w._settings_view
+        places = {"window": w._title_bar.back, "page": shelf._header._back_btn,
+                  "reader": w._reader_bar._back_btn, "settings": settings._back_btn}
+        shown = lambda: [name for name, arrow in places.items() if arrow.isVisible()]
+        self.assertEqual(shown(), [])
+        w._toggle_window_fullscreen()
+        w._open_settings()
+        base.spin(1.0)
+        arrow = places["settings"]
+        self.assertEqual((shown(), arrow.mapTo(settings, QPoint(0, 0))), (["settings"], QPoint(0, 0)))
+        arrow.click()
+        self.assertEqual((shown(), settings.isHidden(), w.isFullScreen()), ([], True, True))
+        shelf._show_comics(str(Path(w._library.get_all_comics()[0].file_path).parent))
+        base.spin(0.4)
+        self.assertEqual(shown(), ["page"])
+        w._toggle_window_fullscreen()
+        self.assertEqual(shown(), ["window"])
+        w._open_settings()
+        self.assertEqual(shown(), ["window"])
+        w._close_settings()
+        w._toggle_window_fullscreen()
+        places["page"].click()
+        base.spin(0.4)
+        self.assertEqual((shown(), shelf._current_folder, w.isFullScreen()), ([], None, True))
+
+
+# With real windows of Windows, on a desktop of its own that nobody sees. A maximized window
+# lies over the whole screen, as Windows does it on a screen without a taskbar.
+_REAL = """
+import ctypes, json, sys, time
+from ctypes import wintypes as W
+u = ctypes.WinDLL("user32", use_last_error=True)
+u.CreateDesktopW.restype = W.HANDLE
+u.CreateDesktopW.argtypes = [W.LPCWSTR, W.LPCWSTR, W.LPVOID, W.DWORD, W.DWORD, W.LPVOID]
+u.SetThreadDesktop.argtypes = [W.HANDLE]
+u.IsZoomed.argtypes = [W.HWND]
+assert u.SetThreadDesktop(u.CreateDesktopW("DokushaTest", None, None, 0, 0x10000000, None))
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication
+app = QApplication([])
+from main_window import MainWindow
+import title_bar
+def spin(s):
+    end = time.time() + s
+    while time.time() < end:
+        app.processEvents()
+        time.sleep(0.005)
+def now():
+    bar = w._title_bar
+    return [w.isFullScreen(), bool(u.IsZoomed(hwnd)), title_bar._has_caption(hwnd), bar._floating]
+w = MainWindow()
+w.show()
+hwnd = int(w.winId())
+# Without a maximize box Windows gives a maximized window the whole screen, not only the work area.
+u.GetWindowLongW.argtypes, u.SetWindowLongW.argtypes = [W.HWND, W.INT], [W.HWND, W.INT, W.LONG]
+u.SetWindowLongW(hwnd, -16, u.GetWindowLongW(hwnd, -16) & ~0x10000)
+w.showMaximized()
+spin(0.6)
+page = W.RECT()
+u.GetClientRect.argtypes = [W.HWND, W.LPVOID]
+u.GetClientRect(hwnd, ctypes.byref(page))
+assert page.bottom >= round(w.screen().geometry().height() * w.devicePixelRatioF()), "not over the whole screen"
+seen = [now()]
+w._toggle_window_fullscreen()
+spin(0.4)
+seen.append(now())
+w._toggle_window_fullscreen()
+spin(0.4)
+seen.append(now())
+print(json.dumps(seen), flush=True)
+import os
+os._exit(0)
+"""
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class RealWindow(unittest.TestCase):
+    def test_a_maximized_window_over_the_whole_screen_is_not_full_screen(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+            run = subprocess.run(
+                [sys.executable, "-c", _REAL], capture_output=True, text=True, timeout=60,
+                env={**os.environ, "QT_QPA_PLATFORM": "windows", "DOKUSHA_DATA": home,
+                     "PYTHONPATH": str(Path(title_bar.__file__).parent)})
+        self.assertEqual(run.returncode, 0, run.stderr[-800:])
+        # full screen for Qt, maximized for Windows, has a caption, bar only for the pointer
+        maximized, full = [False, True, True, False], [True, False, False, True]
+        self.assertEqual(json.loads(run.stdout.splitlines()[-1]), [maximized, full, maximized])
 
 
 if __name__ == "__main__":

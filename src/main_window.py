@@ -1169,6 +1169,7 @@ class MainWindow(QMainWindow):
         self._bars_anim.finished.connect(self._on_bars_done)
         self._chrome_hidden = False
         self._window_fullscreen = False
+        self._was_maximized = False     # before it went full screen
         self._is_favorite = False
 
         content = QWidget()
@@ -1413,6 +1414,7 @@ class MainWindow(QMainWindow):
         self._bookshelf._header.blockSignals(True)
         self._bookshelf._header.put_back_outside(shown)
         self._bookshelf._header.blockSignals(False)
+        self._settings_view.put_back_outside(shown)
         if bar is not None:
             bar.set_floating(not shown)
             if shown:
@@ -3508,7 +3510,10 @@ class MainWindow(QMainWindow):
             return
         # Back to how it was. Windows still knows if it was maximized, so the
         # window does not pass through its small size.
-        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowFullScreen)
+        state = self.windowState() & ~Qt.WindowState.WindowFullScreen
+        if self._was_maximized:     # Qt forgets it when the window was minimized meanwhile
+            state |= Qt.WindowState.WindowMaximized
+        self.setWindowState(state)
         self._window_fullscreen = False
 
     def _toggle_window_fullscreen(self) -> None:
@@ -3516,6 +3521,7 @@ class MainWindow(QMainWindow):
         if self.isFullScreen():
             self._exit_window_fullscreen()
             return
+        self._was_maximized = self.isMaximized()
         self.setWindowState(self.windowState() | Qt.WindowState.WindowFullScreen)
         self._window_fullscreen = True
 

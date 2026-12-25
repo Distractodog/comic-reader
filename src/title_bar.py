@@ -269,7 +269,13 @@ class TitleBar(QWidget):
             top = page.top
             _user.DefWindowProcW(hwnd, what, msg.wParam, msg.lParam)
             # A maximized window is larger than the screen by its edges.
-            page.top = top + (_edge(hwnd) if _user.IsZoomed(hwnd) else 0)
+            page.top = top
+            if _user.IsZoomed(hwnd):
+                page.top += _edge(hwnd)
+                # On a screen without a taskbar the page would now be exactly as large as the
+                # screen, and Qt takes any such window for a full screen one. One row more,
+                # below the edge of the screen, keeps the two apart.
+                page.bottom += 1
             return 0
         if what == _NCHITTEST and self.isVisible():
             return self._hit(hwnd, msg)

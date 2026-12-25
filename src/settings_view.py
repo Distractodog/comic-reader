@@ -27,6 +27,7 @@ import motion
 import prefs
 import themes
 from app_info import APP_DISPLAY_NAME, APP_REPO_URL, APP_VERSION
+from bookshelf import _HeaderBackButton
 from controls import Choice, EditButton, FlatButton, KeyCaps, Switch, ground, ink
 from keybindings import ACTIONS, KeybindingManager
 from scroll_bar import OverlayScrollBar
@@ -470,6 +471,8 @@ class SettingsView(QWidget):
         self._title.setFixedHeight(HEAD_H)
         self._title.setContentsMargins(24, 0, 0, 0)
         column.addWidget(self._title)
+        self._back_btn = _HeaderBackButton(self._title)
+        self._back_btn.clicked.connect(self.back_requested)
         self._tabs = TabNames()
         self._tabs.picked.connect(self._go_to_section)
         column.addWidget(self._tabs)
@@ -497,6 +500,12 @@ class SettingsView(QWidget):
         self._tick.timeout.connect(self._step)
         self._change: tuple[int, int] | None = None     # part to show, and which side it comes from
         self._change_at = 0.0
+
+    def put_back_outside(self, outside: bool) -> None:
+        """The back arrow is in the window's title bar, or here in full screen."""
+        self._back_btn.setVisible(not outside)
+        self._back_btn.set_colors(themes.active()["text"])
+        self._title.setContentsMargins(24 if outside else 52, 0, 0, 0)
 
     # ----- which part -----
 
