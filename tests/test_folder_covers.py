@@ -69,7 +69,7 @@ class Covers(unittest.TestCase):
         shelf._on_back_clicked()
         self.assertEqual((self.tiles("Many")["B"], Path(shelf._folder_backdrop).stem), ("b2", "b2"))
         shelf._on_back_clicked()
-        self.assertEqual(Path(shelf._folder_backdrop).stem, "b2")
+        self.assertIsNone(shelf._folder_backdrop)       # the Library page has a random one
         shelf._show_comics(str(HOME / "Many" / "B"))
         self.assertTrue(shelf._scope_has_own_background())
         shelf._clear_background()
@@ -97,11 +97,45 @@ class Covers(unittest.TestCase):
         for number, show in enumerate(pages):
             with self.subTest(number):
                 show()
-                base.spin(0.4)
-                self.assertTrue(shelf._bg_label.isVisible())
+                base.spin(1.6)
+                self.assertEqual((shelf._bg_label.isVisible(), shelf._bg_label._share), (True, 1.0))
                 self.assertEqual(Path(shelf._bg_key[0]).stem, "m")
         w._open_settings()
+        base.spin(0.5)
         self.assertFalse(w._settings_view._ground.isNull())
+
+    def test_the_picture_changes_and_fades_in_after_the_page(self):
+        for name in FILES:
+            path = HOME / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(path, "w") as z:
+                z.write(self.cover[path.stem], "1.png")
+            self.addCleanup(path.unlink)
+        w = MainWindow()
+        self.addCleanup(w.close)
+        w.show()
+        base.spin(1.8)
+        shelf = w._bookshelf
+        back, seen = shelf._bg_label, []
+        for _ in range(3):
+            for show in (shelf.show_source_folders, shelf.show_translations, shelf.go_to_root):
+                show()
+                base.spin(0.25)
+                self.assertEqual(back._share, 0.0)      # the page comes first
+                base.spin(1.5)
+                self.assertEqual((back._share, back._shown.cacheKey()), (1.0, back._next.cacheKey()))
+                seen.append(shelf._bg_key[0])
+        self.assertTrue(all(a != b for a, b in zip(seen, seen[1:])), seen)
+        shelf._show_comics(str(HOME / "Many"))
+        base.spin(1.8)
+        self.assertEqual(shelf._bg_key[0], self.lib.folder_picture(str(HOME / "Many"))[1].file_path)
+        shelf.refresh()                                 # the same page: nothing moves
+        self.assertEqual(back._share, 1.0)
+        shelf.show_tags()                               # quickly on and on: the last one counts
+        shelf.show_translations()
+        shelf._show_comics(str(HOME / "Mixed"))
+        base.spin(1.8)
+        self.assertEqual((Path(shelf._bg_key[0]).stem, back._share), ("m", 1.0))
 
     def test_choices_are_taken_over_from_cover(self):
         with tempfile.TemporaryDirectory() as state:

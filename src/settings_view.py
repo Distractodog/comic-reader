@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from PyQt6.QtCore import QEvent, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QVariantAnimation, QEvent, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QKeySequence, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QFrame,
@@ -460,6 +460,11 @@ class SettingsView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._ground = QPixmap()
+        self._ground_fade = QVariantAnimation(self)
+        self._ground_fade.setStartValue(0.0)
+        self._ground_fade.setEndValue(1.0)
+        self._ground_fade.setDuration(motion.BACKDROP_MS if prefs.get_bool(prefs.ANIMATIONS) else 1)
+        self._ground_fade.valueChanged.connect(lambda _: self.update())
         self._old = QPixmap()       # the page before, for the first moment
         self._opened = 0.0
         self._left = 0
@@ -613,8 +618,11 @@ class SettingsView(QWidget):
         self._place()
 
     def set_ground(self, picture: QPixmap | None) -> None:
-        """The picture behind the library lies behind this page too."""
+        """The picture behind this page. It fades in."""
         self._ground = picture or QPixmap()
+        self._ground_fade.stop()
+        if picture:
+            self._ground_fade.start()
         self.update()
 
     def apply_theme(self, c: dict) -> None:
@@ -631,7 +639,9 @@ class SettingsView(QWidget):
         p.fillRect(self.rect(), QColor(themes.active()["app_bg"]))
         if self._ground.isNull():
             return
+        p.setOpacity(self._ground_fade.currentValue())
         p.drawPixmap(self.rect(), self._ground)
+        p.setOpacity(1)
         slope = QLinearGradient(0, HEAD_H + TABS_H, 0, self.height())
         for at, share in ((0, 0.45), (0.3, 0.55), (0.55, 0.8), (1, 1.0)):
             slope.setColorAt(at, ground(share))

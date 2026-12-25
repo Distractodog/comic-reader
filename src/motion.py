@@ -56,6 +56,7 @@ PAGE_IN_WAY = 140       # px the new page comes up from below
 PAGE_BACK_MS = 650
 PAGE_BACK_WAY = 22
 PAGE_FADE_MS = 120      # old title and background
+BACKDROP_MS = 600       # the picture behind a page, once the page itself is there
 TITLE_WAIT_MS = 65       # between the old title and the new one
 TITLE_FADE_MS = 250
 COVER_FADE_MS = 975     # linear

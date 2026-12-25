@@ -391,6 +391,71 @@ class _BackdropLoader(QThread):
         self.ready.emit(key, out)
 
 
+class _Backdrop(QWidget):
+    """The picture behind a page. It goes when the page does, and fades in once the new
+    page is there and the new picture is ready."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._shown = self._next = QPixmap()
+        self._share, self._away, self._pending = 0.0, False, False
+        self._fade = QVariantAnimation(self)
+        self._fade.valueChanged.connect(self._set_share)
+        self._fade.finished.connect(self._turn)
+
+    def expect(self) -> None:
+        """Another picture is being made."""
+        self._pending = True
+
+    def setPixmap(self, pix: QPixmap) -> None:
+        self._next = pix
+        self.keep()
+
+    def keep(self) -> None:
+        """The picture that is there is the right one."""
+        self._pending = False
+        self._turn()
+
+    def leave(self) -> None:
+        self._away = True
+        self._run(0.0, motion.PAGE_FADE_MS)
+
+    def arrive(self) -> None:
+        self._away = False
+        self._turn()
+
+    def _turn(self) -> None:
+        """Whatever is due now."""
+        running = self._fade.state() == QVariantAnimation.State.Running
+        if self._away or self._pending or running and self._fade.endValue() == 0.0:
+            return
+        if self._shown.cacheKey() != self._next.cacheKey():
+            self._shown = self._next
+            self.update()
+        if self._share < 1.0 and not running and not self._shown.isNull():
+            self._run(1.0, motion.BACKDROP_MS)
+
+    def _run(self, to: float, ms: int) -> None:
+        self._fade.stop()
+        if self._share == to:
+            return
+        self._fade.setStartValue(self._share)
+        self._fade.setEndValue(to)
+        self._fade.setDuration(ms if prefs.get_bool(prefs.ANIMATIONS) else 1)
+        self._fade.start()
+
+    def _set_share(self, share: float) -> None:
+        self._share = share
+        self.update()
+
+    def paintEvent(self, event):
+        if self._share and not self._shown.isNull():
+            painter = QPainter(self)
+            painter.setOpacity(self._share)
+            painter.drawPixmap(0, 0, self._shown)
+
+
 class _FocusFrame(QWidget):
     """Where the keyboard is: a white line around the tile, a faint one inside it."""
 
@@ -1836,10 +1901,12 @@ class BookshelfView(QWidget):
         self._bg_key: tuple | None = None
         self._bg_loader: _BackdropLoader | None = None
         self._bg_spec: dict | None = None  # v2 source spec — rendered at display resolution
-        self._bg_label = QLabel(self)
-        self._bg_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._bg_label.setScaledContents(False)
+        self._bg_want: tuple | None = None
+        self._bg_other: _BackdropLoader | None = None      # for Settings
+        self._bg_label = _Backdrop(self)
         self._bg_label.hide()
+        self._bg_come = QTimer(self, singleShot=True)
+        self._bg_come.timeout.connect(self._bg_label.arrive)
 
         self._nav_overlay = QLabel(self._scroll)
         self._nav_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -2520,9 +2587,13 @@ class BookshelfView(QWidget):
         self._wheel.stop()
         self._scrolled[self._place()] = self._scroll.verticalScrollBar().value()
         switch_fn()
-        self._switch_background()
         moved = self._shown_place = self._place()
         moved = moved != before
+        if moved:
+            self._random_backdrop = self._pick_folder(self._random_backdrop)
+            self._bg_label.leave()
+            self._bg_come.start(motion.PAGE_FADE_MS)
+        self._switch_background()
         if moved:
             # Back at the place in the page where it was left, as in Cover.
             self._scroll_to = self._scrolled.pop(self._shown_place, 0) if self._going_back else 0
@@ -2542,6 +2613,7 @@ class BookshelfView(QWidget):
             return
         leave, empty = ((motion.RAIL_LEAVE_MS, motion.RAIL_EMPTY_MS) if self.from_rail
                         else (motion.PAGE_LEAVE_MS, motion.PAGE_EMPTY_MS))
+        self._bg_come.start(leave + empty + (motion.PAGE_BACK_MS if self._going_back else motion.PAGE_IN_MS))
         self._page_gone = False
         self._come_in(started + (leave + empty) / 1000, self._going_back)
         self._page_wait.start(max(0, round((started + leave / 1000 - time.perf_counter()) * 1000)))
@@ -5150,7 +5222,7 @@ class BookshelfView(QWidget):
     def _scope_map_key(self, parts: list) -> str:
         """Flat map key — folder paths stay in the value, never in QSettings key names."""
         if parts[0] == "library":
-            return "library"
+            return "home"           # "library" is what versions before the random picture saved
         if parts[0] == "currently_reading":
             return "currently_reading"
         if parts[0] == "bookmarks":
@@ -5229,29 +5301,48 @@ class BookshelfView(QWidget):
             return None
         return spec
 
-    def backdrop(self) -> QPixmap | None:
-        """The picture behind the library, for Settings; None without one."""
-        return self._bg_label.pixmap() if self._bg_key is not None else None
-
     def _any_folder(self) -> str | None:
-        """The comic on a folder picked at random: the picture behind every page that is
-        not a folder. It stays the same until Dokusha is closed."""
+        """The picture behind the Library page and every page that is not a folder:
+        another one each time such a page is opened."""
         if self._random_backdrop is None or self._random_backdrop in self._no_picture:
-            self._random_backdrop = None
-            folders = [f.path for f in self._library.get_folders()]
-            random.shuffle(folders)
-            for path in folders:
-                cover, comic = self._library.folder_picture(path)
-                file = comic.file_path if comic else cover
-                if file and file not in self._no_picture and Path(on_disk(file)).exists():
-                    self._random_backdrop = file
-                    break
+            self._random_backdrop = self._pick_folder()
         return self._random_backdrop
+
+    def _pick_folder(self, last: str | None = None) -> str | None:
+        """The comic on a folder picked at random, not the last one if there are others."""
+        folders = [f.path for f in self._library.get_folders()]
+        random.shuffle(folders)
+        for path in folders:
+            cover, comic = self._library.folder_picture(path)
+            file = comic.file_path if comic else cover
+            if file and file != last and file not in self._no_picture and Path(on_disk(file)).exists():
+                return file
+        return last
+
+    def picture_for(self, page) -> None:
+        """Make another random picture and give it to page.set_ground()."""
+        path = self._pick_folder(self._random_backdrop)
+        if path is None or self._bg_other is not None:
+            return
+        dpr = self._background_device_pixel_ratio(self)
+        self._bg_other = loader = _BackdropLoader((path, 0, 0, dpr), path, max(1, int(self.width() * dpr)),
+                                                  max(1, int(self.height() * dpr)), QColor(_BG), self)
+
+        def ready(_key, image):
+            pix = QPixmap.fromImage(image)
+            pix.setDevicePixelRatio(dpr)
+            page.set_ground(pix)
+
+        def done():
+            self._bg_other = None
+            loader.deleteLater()
+
+        loader.ready.connect(ready)
+        loader.finished.connect(done)
+        loader.start()
 
     def _cover_place(self, parts: list) -> str | None:
         """The folder whose cover is the background of this view; None for other views."""
-        if parts[0] == "library":
-            return self._library.home_folder() or ""
         return parts[-1] if "folder" in parts else None
 
     def _scope_has_own_background(self, parts: list | None = None) -> bool:
@@ -5452,7 +5543,10 @@ class BookshelfView(QWidget):
                 return
         dpr = self._background_device_pixel_ratio(self._scroll.viewport())
         key = (str(self._bg_spec or auto), w, h, dpr, _BG.name())
-        if key != self._bg_key:
+        self._bg_want = key
+        if key == self._bg_key:
+            self._bg_label.keep()
+        else:
             pw, ph = max(1, int(w * dpr)), max(1, int(h * dpr))
             if auto:
                 self._load_backdrop(key, auto, pw, ph)
@@ -5470,6 +5564,7 @@ class BookshelfView(QWidget):
 
     def _load_backdrop(self, key: tuple, path: str, w: int, h: int) -> None:
         """Start making the picture; the one shown stays until it is ready."""
+        self._bg_label.expect()
         if self._bg_loader is not None:
             return              # _apply_background runs again when it is done
         self._bg_loader = loader = _BackdropLoader(key, path, w, h, QColor(_BG), self)
@@ -5481,6 +5576,8 @@ class BookshelfView(QWidget):
         if image.isNull():
             self._no_picture.add(key[0])        # _on_backdrop_done goes on with another
             return
+        if key != self._bg_want:
+            return              # another page was opened meanwhile
         self._bg_key = key
         pix = QPixmap.fromImage(image)
         pix.setDevicePixelRatio(key[3])
@@ -5495,6 +5592,9 @@ class BookshelfView(QWidget):
         if self._bg_loader is not None:
             self._bg_loader.finished.disconnect()
             self._bg_loader.wait(3000)
+        if self._bg_other is not None:
+            self._bg_other.ready.disconnect()
+            self._bg_other.wait(3000)
 
     def showEvent(self, event):
         super().showEvent(event)

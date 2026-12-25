@@ -3273,7 +3273,8 @@ class MainWindow(QMainWindow):
         self._chrome_hidden = False
         self._move_bars(False, animated=False)
         self._settings_view.reset()
-        self._settings_view.set_ground(self._bookshelf.backdrop())
+        self._settings_view.set_ground(None)
+        self._bookshelf.picture_for(self._settings_view)
         self._sidebar.set_active("settings")
         self._position_settings_overlay()
         self._settings_view.enter(old)
