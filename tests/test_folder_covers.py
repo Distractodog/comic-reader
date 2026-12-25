@@ -2,11 +2,13 @@
 import sqlite3
 import tempfile
 import unittest
+import zipfile
 from contextlib import closing
 from pathlib import Path
 
 import test_tags_and_mcp as base
 import cover_choices
+import helper_pages
 from library import Library
 from main_window import MainWindow
 from PyQt6.QtGui import QImage
@@ -71,6 +73,34 @@ class Covers(unittest.TestCase):
         self.assertTrue(shelf._scope_has_own_background())
         shelf._clear_background()
         self.assertEqual(Path(shelf._folder_backdrop).stem, "b1")
+
+    def test_every_page_has_a_picture_behind_it(self):
+        real = HOME / "Mixed" / "m.cbz"         # the only file that is there and can be read
+        real.parent.mkdir(parents=True, exist_ok=True)
+        picture = Path(self.cover["m"]).read_bytes()
+        with zipfile.ZipFile(real, "w") as z:
+            z.writestr("1.png", picture)
+        self.addCleanup(real.unlink)
+        broken = HOME / "Many" / "A" / "a1.cbz"
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_bytes(b"no comic")
+        self.addCleanup(broken.unlink)
+        w = MainWindow()
+        self.addCleanup(w.close)
+        w.show()
+        base.spin(0.3)
+        shelf = w._bookshelf
+        pages = [shelf.show_source_folders, shelf.show_translations, shelf.show_tags, shelf.show_currently_reading,
+                 shelf.show_bookmarks, lambda: shelf._show_comics(str(HOME / "Many" / "B")),
+                 *(lambda k=k: shelf.show_page(k) for k in helper_pages.PAGES)]
+        for number, show in enumerate(pages):
+            with self.subTest(number):
+                show()
+                base.spin(0.4)
+                self.assertTrue(shelf._bg_label.isVisible())
+                self.assertEqual(Path(shelf._bg_key[0]).stem, "m")
+        w._open_settings()
+        self.assertFalse(w._settings_view._ground.isNull())
 
     def test_choices_are_taken_over_from_cover(self):
         with tempfile.TemporaryDirectory() as state:

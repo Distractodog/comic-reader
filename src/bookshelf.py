@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import sys
 import time
 from contextlib import closing
@@ -1829,7 +1830,8 @@ class BookshelfView(QWidget):
         root.addWidget(self._translate_bar)
 
         # Fixed background image — content area only (never under the header row).
-        self._last_backdrop: str | None = None
+        self._random_backdrop: str | None = None     # behind the pages that are not a folder
+        self._no_picture: set[str] = set()           # files that gave no backdrop
         self._folder_backdrop: str | None = None     # the comic or image a folder shows
         self._bg_key: tuple | None = None
         self._bg_loader: _BackdropLoader | None = None
@@ -2919,8 +2921,6 @@ class BookshelfView(QWidget):
             self._desk.setCurrentWidget(self._desk_pages[page])
         self._desk.setVisible(on)
         self._scroll.setVisible(not on)
-        if on:
-            self._bg_label.hide()
         return on
 
     def tags_changed(self) -> None:
@@ -5217,22 +5217,6 @@ class BookshelfView(QWidget):
         settings.setValue(_BG_MAP_KEY, json.dumps(data, separators=(",", ":")))
         settings.sync()
 
-    def _background_scope_fallbacks(self, parts: list) -> list[list]:
-        """Try the current view first, then parent views (shelf → library)."""
-        chain: list[list] = [parts]
-        if parts[0] == "shelf" and len(parts) == 4 and parts[2] == "folder":
-            chain.append(["shelf", parts[1]])
-        if parts[0] in ("shelf", "folder"):
-            chain.append(["library"])
-        seen: set[str] = set()
-        result: list[list] = []
-        for candidate in chain:
-            key = self._scope_map_key(candidate)
-            if key not in seen:
-                seen.add(key)
-                result.append(candidate)
-        return result
-
     def _read_background_spec_for_parts(self, parts: list) -> dict | None:
         try:
             stored = self._load_background_map().get(self._scope_map_key(parts))
@@ -5245,66 +5229,36 @@ class BookshelfView(QWidget):
             return None
         return spec
 
-    def _read_background_for_scope(self, parts: list) -> dict | None:
-        for candidate in self._background_scope_fallbacks(parts):
-            spec = self._read_background_spec_for_parts(candidate)
-            if spec is not None:
-                return spec
-        return None
-
     def backdrop(self) -> QPixmap | None:
         """The picture behind the library, for Settings; None without one."""
         return self._bg_label.pixmap() if self._bg_key is not None else None
 
-    def random_background_image(self, min_long_side: int = 0) -> "QImage | None":
-        """A randomly chosen source image from among all saved bookshelf backgrounds.
-
-        Used by the Settings page, which has no comic tiles of its own. Specs are
-        shuffled and the first one that still decodes is returned, so the result is
-        both random and resilient to a background whose comic file is unavailable.
-        """
-        import random
-        specs = []
-        for raw in self._load_background_map().values():
-            spec = self._parse_bg_entry(raw)
-            if spec is not None:
-                specs.append(spec)
-        random.shuffle(specs)
-        for spec in specs:
-            img = self._source_image_from_spec(spec, min_long_side)
-            if img is not None:
-                return img
-        return None
-
-    def _random_background_spec(self) -> dict | None:
-        """A random valid saved background spec, used for special list pages."""
-        import random
-        specs = []
-        for raw in self._load_background_map().values():
-            spec = self._parse_bg_entry(raw)
-            if spec is not None:
-                specs.append(spec)
-        random.shuffle(specs)
-        for spec in specs:
-            if self._source_image_from_spec(spec) is not None:
-                return spec
-        return None
+    def _any_folder(self) -> str | None:
+        """The comic on a folder picked at random: the picture behind every page that is
+        not a folder. It stays the same until Dokusha is closed."""
+        if self._random_backdrop is None or self._random_backdrop in self._no_picture:
+            self._random_backdrop = None
+            folders = [f.path for f in self._library.get_folders()]
+            random.shuffle(folders)
+            for path in folders:
+                cover, comic = self._library.folder_picture(path)
+                file = comic.file_path if comic else cover
+                if file and file not in self._no_picture and Path(on_disk(file)).is_file():
+                    self._random_backdrop = file
+                    break
+        return self._random_backdrop
 
     def _cover_place(self, parts: list) -> str | None:
         """The folder whose cover is the background of this view; None for other views."""
         if parts[0] == "library":
             return self._library.home_folder() or ""
-        return parts[1] if parts[0] == "folder" else None
+        return parts[-1] if "folder" in parts else None
 
     def _scope_has_own_background(self, parts: list | None = None) -> bool:
         parts = parts if parts is not None else self._current_scope_parts()
         if (place := self._cover_place(parts)) is not None and self._library.get_folder_cover(place):
             return True
         return self._read_background_spec_for_parts(parts) is not None
-
-    def _scope_has_background(self, parts: list | None = None) -> bool:
-        parts = parts if parts is not None else self._current_scope_parts()
-        return self._read_background_for_scope(parts) is not None
 
     def _migrate_background_cover_paths(self) -> None:
         """Repoint any background image paths from the old cache dir to persistent storage.
@@ -5378,16 +5332,17 @@ class BookshelfView(QWidget):
         try:
             parts = self._current_scope_parts()
             place = self._cover_place(parts)
-            self._folder_backdrop = None
-            if parts[0] == "bookmarks":
-                self._bg_spec = self._random_background_spec()
-            elif place is not None:
-                own = None if self._library.get_folder_cover(place) else self._read_background_spec_for_parts(parts)
-                self._bg_spec = own
+            self._bg_spec = self._folder_backdrop = None
+            if self._page or self._tags_mode:
+                pass                    # not a folder: the random one
+            elif place is None:
+                self._bg_spec = self._read_background_spec_for_parts(parts)
+            else:
+                if not self._library.get_folder_cover(place):
+                    self._bg_spec = self._read_background_spec_for_parts(parts)
                 cover, comic = self._library.folder_picture(place)
                 self._folder_backdrop = comic.file_path if comic else cover
-            else:
-                self._bg_spec = self._read_background_for_scope(parts)
+                self._no_picture.discard(self._folder_backdrop)     # it may be there again
         except Exception:
             self._bg_spec = None
         self._apply_background()
@@ -5438,10 +5393,7 @@ class BookshelfView(QWidget):
         label = self._scope_label(parts)
         if (place := self._cover_place(parts)) is not None:
             self._library.clear_folder_cover(place)
-            self._switch_background()
-        elif parts == self._current_scope_parts():
-            self._bg_spec = None
-            self._bg_label.hide()
+        self._switch_background()
         self.window().statusBar().showMessage(f"Background cleared for {label}", 4000)
 
     def _build_background_pixmap(self, w: int, h: int) -> QPixmap | None:
@@ -5490,15 +5442,11 @@ class BookshelfView(QWidget):
         w, h = self.width(), self.height()
         if w <= 0 or h <= 0:
             return
-        if self._page not in ("", "found") or (self._tags_mode and not self._active_tags):
-            self._bg_label.hide()  # pages of text are easier to read on a plain colour
-            return
         auto = None
         if not self._bg_spec:
-            comic = None if self._folder_backdrop else self._library.last_read_comic()
-            comic = comic or next((t._comic for t in self._ordered_tiles if isinstance(t, ComicTile)), None)
-            auto = self._folder_backdrop or (comic.file_path if comic else self._last_backdrop)
-            self._last_backdrop = auto
+            auto = self._folder_backdrop
+            if auto is None or auto in self._no_picture:
+                auto = self._any_folder()
             if auto is None:
                 self._bg_label.hide()
                 return
@@ -5530,6 +5478,9 @@ class BookshelfView(QWidget):
         loader.start()
 
     def _on_backdrop(self, key: tuple, image: QImage) -> None:
+        if image.isNull():
+            self._no_picture.add(key[0])        # _on_backdrop_done goes on with another
+            return
         self._bg_key = key
         pix = QPixmap.fromImage(image)
         pix.setDevicePixelRatio(key[3])
