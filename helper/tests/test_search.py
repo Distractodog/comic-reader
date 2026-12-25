@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from comichelper import chat, collect, library as lib, memory, tags
+from comichelper import chat, collect, library as lib, memory, tags, talk
 import chat_messages as made
 
 
@@ -79,9 +79,9 @@ class SearchTest(unittest.TestCase):
         cls.library = lib.group(made.items())
 
     def setUp(self):
-        patch = mock.patch.object(chat, 'ask_model', side_effect=OSError)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(chat, 'ask_model', side_effect=OSError), mock.patch.object(talk, 'awake', return_value=False)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def run_all(self, conversations):
         for conversation in conversations:

@@ -12,7 +12,7 @@ LIFE = '''what is the capital of france|who won the world cup in 2018|tell me a 
 who is the main character of naruto|what is the difference between manga and manhwa|how are you|who are you|what is love|can you translate good morning to japanese|why is the sky blue
 is horror better than romance|what's a good horror movie|how long does it take to fly to japan|what year did dragon ball start|give me a tip for sleeping better|how do trains work
 what does kuro mean in japanese|summarize the plot of one piece|do you like cats|my cat is sick what should i do|how many pages does war and peace have|what time is it|how do i clean up a wine stain'''.replace('\n', '|').split('|')
-COMICS = '''what should i read next|recommend me something good|do i have bleach|whats in the cooking folder|naruto|horror|who is junji ito|how many comics do i have|which series are incomplete|what is in romance
+COMICS = '''what should i read next|i feel like reading something scary|recommend me something good|do i have bleach|whats in the cooking folder|naruto|horror|who is junji ito|how many comics do i have|which series are incomplete|what is in romance
 is steel fang in the horror folder|can you delete naruto|zzzz|what tags do i have|how many horror comics are under 30 pages|show me naruto|hello|thanks|help|what can you do|comics by nobody'''.replace('\n', '|').split('|')
 
 

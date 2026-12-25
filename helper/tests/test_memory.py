@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
-from comichelper import chat, collect, library as lib, memory, search
+from comichelper import chat, collect, library as lib, memory, search, talk
 
 
 class MemoryTest(unittest.TestCase):
@@ -22,9 +22,9 @@ class MemoryTest(unittest.TestCase):
         for i in (1, 3):
             add('Manga/Action', f'Steel Fang ch {i}', 40)
         self.library = lib.group(items)
-        patch = mock.patch.object(chat, 'ask_model', side_effect=OSError)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(chat, 'ask_model', side_effect=OSError), mock.patch.object(talk, 'awake', return_value=False)):
+            patch.start()
+            self.addCleanup(patch.stop)
         self.memory = memory.Memory()
 
     def talk(self, *questions):

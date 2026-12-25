@@ -23,7 +23,7 @@ OPEN = (r"^\W*(?:(?:hey|hi|hello|ok|okay|so|and|but|well|please|also|then|now)\W
         r"tell me|teach me|help me|give me|explain|describe|define|write|translate|summari[sz]e|calculate|solve|imagine|let'?s|i'?m|i am|i feel|my|you)\b")
 # About the person's own comics, or something only the rest of this program can do
 OWN = (r"\b(?:comics?|librar(?:y|ies)|collection|(?:sub)?folders?|files?|shelf|shelves|dokusha|tagged|untagged|bookmarks?|duplicates?|one-?offs?|singles)\b|"
-       r"\b(?:do|did|have|had) (?:i|we) (?:have|own|got|read)\b|\bhave (?:i|we)\b|\bi (?:have|own|got)\b|\bshow me\b|\bfind me\b|\bmy (?:manga|books|series|tags|authors)\b|\bmissing (?:from|in|chapters?|volumes?)\b|\bhere\b|\brenam")
+       r"\b(?:do|did|have|had) (?:i|we) (?:have|own|got|read)\b|\bhave (?:i|we)\b|\bi (?:have|own|got)\b|\bshow me\b|\bfind me\b|\bmy (?:manga|books|series|tags|authors)\b|\bmissing (?:from|in|chapters?|volumes?)\b|\bhere\b|\brenam|\b(?:to read|like reading|read next)\b")
 # Never a search, whatever words are in it
 ALWAYS = (r"^\W*(?:who|what|how) are you\b|^\W*how(?:'?s| is) it going\b|^\W*are you (?!sure)\w+|^\W*do you (?:like|think|know|speak|believe|want|ever|dream)\b|\bbetter than\b|^\W*tell me an? \w+|"
           r"\bwhat (?:does|do|did) .+ mean\b|\bmeaning of\b|^\W*what (?:time|day|date|year) is\b|^\W*what is (?:love|life)\b")
