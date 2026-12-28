@@ -23,6 +23,7 @@ from PyQt6.QtCore import QFile, QObject, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
+import prefs
 import themes
 from archive_handler import open_comic
 from library import Library, _default_db_path, comic_name, natural_key
@@ -34,6 +35,7 @@ READY_TO_COPY = {".cbz", ".zip"}
 CONVERTED = {".cbr", ".cb7", ".cbt", ".rar", ".7z", ".pdf"}
 SUFFIX = " (English)"
 PICTURES = (".jpg", ".jpeg", ".png", ".webp")
+START_AGAIN = 600  # seconds between tries to start Manga Drop when it stopped by itself
 USUAL_PACE = 55  # seconds a page, as measured on a laptop without a graphics card
 
 
@@ -151,6 +153,11 @@ class Translator(QObject):
                 job["state"] = "waiting"
         self._work: queue.Queue = queue.Queue()
         self._counted: dict[tuple, int] = {}
+        self._tried = -START_AGAIN
+        self.note = ""  # what a button just did, shown for a few seconds
+        self._note_off = QTimer(self)
+        self._note_off.setSingleShot(True)
+        self._note_off.timeout.connect(lambda: self.say(""))
         self._open = True
         self._back.connect(lambda done, error: done(error) if self._open else None)
         threading.Thread(target=self._files, daemon=True).start()
@@ -167,6 +174,13 @@ class Translator(QObject):
     def stop(self) -> None:
         self._open = False  # the library closes next
         self._timer.stop()
+        self._note_off.stop()
+
+    def say(self, words: str) -> None:
+        self.note = words
+        if words:
+            self._note_off.start(7000)
+        self.changed.emit()
 
     def job_for(self, comic_id: int) -> dict | None:
         return next((j for j in self.jobs if j["comic"] == comic_id and j["state"] != "failed"), None)
@@ -186,8 +200,12 @@ class Translator(QObject):
 
     def _save(self) -> None:
         temp = self._file.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.jobs, ensure_ascii=False), encoding="utf-8")
-        temp.replace(self._file)
+        try:
+            temp.write_text(json.dumps(self.jobs, ensure_ascii=False), encoding="utf-8")
+            temp.replace(self._file)
+        except OSError:  # another program looks at it right now
+            if self._open:
+                QTimer.singleShot(1000, self._save)
         self.changed.emit()
 
     # ----- sending -----
@@ -234,6 +252,8 @@ class Translator(QObject):
                 self._save()
 
             self._work.put((work, done))
+        if sent:
+            prefs.set_value(prefs.TRANSLATE_BAR, True)
         self._save()
         return sent
 
@@ -248,18 +268,41 @@ class Translator(QObject):
         self.forget(job)
 
     def forget(self, job: dict) -> None:
-        self.jobs = [j for j in self.jobs if j is not job]
+        # By name: a job that came through a signal is a copy.
+        self.jobs = [j for j in self.jobs if j["name"] != job["name"]]
         self._save()
+
+    def keep_both(self, jobs: list[dict]) -> None:
+        for job in jobs:
+            self.forget(job)
+        self.say(f"Kept both versions of {jobs[0]['title']}." if len(jobs) == 1 else
+                 f"Kept both versions of {len(jobs)} comics.")
+
+    def _forget_settled(self) -> None:
+        """Nothing is left to choose once one of the two files is gone."""
+        for job in [j for j in self.jobs if j["state"] == "ready"]:
+            for file in (job["source"], job["file"]):
+                path = Path(on_disk(file))
+                if not path.exists() and path.parent.is_dir():  # else the drive may be away
+                    self.forget(job)
+                    break
+
+    def wake(self) -> None:
+        """Start Manga Drop beside the window, then look again."""
+        self._tried = time.monotonic()
+        self._work.put((_start_manga_drop, lambda error: self.check()))
 
     # ----- watching -----
 
     def check(self) -> None:
+        self._forget_settled()
         places = folders()
         waiting = [j for j in self.jobs if j["state"] == "waiting"]
         if not waiting or places is None:
             return
         inbox, outbox, problems = places
-        page = self._page_now(outbox)
+        running = _running()
+        page = self._page_now(outbox) if running else None  # else it is from before it stopped
         for job in waiting:
             name = job["name"]
             if (inbox / name).exists():
@@ -273,9 +316,11 @@ class Translator(QObject):
                 job["missed"] = job.get("missed", 0) + 1  # it may be moving right now
                 if job["missed"] > 3:
                     job.update(state="failed", why="The copy is no longer in Manga Drop's folder.")
-        if not _running():
+        if not running:
             for job in waiting:
                 job["asleep"] = True
+            if time.monotonic() - self._tried > START_AGAIN:
+                self.wake()
         else:
             for job in waiting:
                 job.pop("asleep", None)
@@ -384,7 +429,7 @@ class Translator(QObject):
                       and (p.is_dir() or p.suffix.lower() in (*READY_TO_COPY, *PICTURES))]
         except OSError:
             others = []
-        page = self._page_now(places[1])
+        page = self._page_now(places[1]) if _running() else None
         for p in others:
             at, of = page[1:] if page and page[0] == p.name else (0, 0)
             rows.append({"title": p.stem, "pages": of or self._page_count(p), "page": at,
@@ -412,6 +457,7 @@ class Translator(QObject):
         """Put the original in the Recycle Bin. Returns what went wrong, if anything."""
         source = Path(job["source"])
         if not Path(on_disk(job["file"])).is_file():
+            self.forget(job)
             return "The English version is no longer there, so I kept the original."
         if Path(on_disk(source)).exists() and not QFile.moveToTrash(str(source))[0]:
             return "The original could not be moved to the Recycle Bin. It may be open in another program."
@@ -515,7 +561,7 @@ class _Rows(QWidget):
         t = self._translator
         if job["state"] == "ready":
             return [_button("Read", lambda: self.read_requested.emit(job["file"]), True),
-                    _button("Keep both", lambda: t.forget(job)),
+                    _button("Keep both", lambda: t.keep_both([job])),
                     _button("Keep only English", lambda: self.drop_requested.emit([job]))]
         if job["state"] == "failed":
             return [_button("Try again", lambda: t.start([job["comic"]]) or t.forget(job)),
@@ -526,7 +572,7 @@ class _Rows(QWidget):
 
     def _all_buttons(self, ready: list[dict]) -> list[QPushButton]:
         t = self._translator
-        return [_button("Keep both for all", lambda: [t.forget(j) for j in ready]),
+        return [_button("Keep both for all", lambda: t.keep_both(ready)),
                 _button("Keep only English for all", lambda: self.drop_requested.emit(ready))]
 
 
@@ -556,6 +602,12 @@ class TranslateBar(_Rows):
         self._off = off
         self.refresh()
 
+    def _shut(self) -> None:
+        """The translating goes on, and the Translations page still has everything."""
+        self._translator.note = ""
+        prefs.set_value(prefs.TRANSLATE_BAR, False)
+        self.refresh()
+
     def refresh(self) -> None:
         t = self._translator
         todo, ready, failed = t.queue(), self._jobs("ready"), self._jobs("failed")
@@ -566,7 +618,8 @@ class TranslateBar(_Rows):
                     else t.describe(first["job"]) if first["job"] else f"{first['title']} is waiting to be translated")
             if more:
                 text += f". {more} more waiting"
-            text += f", {_about(todo[-1]['ends'])} left"
+            if _running():
+                text += f", {_about(todo[-1]['ends'])} left"
             rows.append((text, None))
         done = ready + failed
         if len(done) == 1:
@@ -576,8 +629,14 @@ class TranslateBar(_Rows):
         elif done:
             rows.append((f"{len(ready)} ready in English, {len(failed)} not translated." if ready
                          else f"{len(failed)} comics were not translated.", []))
+        if not prefs.get_bool(prefs.TRANSLATE_BAR):
+            rows = []       # closed by hand, until another comic is sent
+        if t.note:
+            rows.insert(0, (t.note, False))
         self.setVisible(bool(rows) and not self._off)
-        now = [text for text, _ in rows], bool(todo) and todo[0]["page"]
+        todo = todo if any(what is None for _, what in rows) else []
+        asleep = bool(todo) and not _running()
+        now = [text for text, _ in rows], bool(todo) and todo[0]["page"], asleep
         if now == self._shown:
             return
         self._shown = now
@@ -589,9 +648,9 @@ class TranslateBar(_Rows):
         body = QWidget()
         body.setStyleSheet("background: transparent;")
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(24, 0, 16, 0)
+        layout.setContentsMargins(24, 0, 8, 0)
         layout.setSpacing(0)
-        for text, what in rows:
+        for at, (text, what) in enumerate(rows):
             row = QHBoxLayout()
             row.setSpacing(8)
             label = _label(text)
@@ -606,8 +665,20 @@ class TranslateBar(_Rows):
                 buttons = []
             for b in buttons:
                 row.addWidget(b)
+            if what is None and asleep:
+                row.addWidget(_button("Start it", t.wake, True))
+                if todo[0]["job"]:
+                    row.addWidget(_button("Cancel", lambda job=todo[0]["job"]: t.cancel(job)))
             if what is None or isinstance(what, list):
                 row.addWidget(_button("Show all", self.queue_requested.emit))
+            if at == 0:
+                shut = _button("\u2715", self._shut)
+                shut.setFixedWidth(40)
+                shut.setToolTip("Hide this bar until you translate another comic")
+                shut.setAccessibleName("Hide this bar")
+                row.addWidget(shut)
+            else:
+                row.addSpacing(48)
             layout.addLayout(row)
         self.layout().replaceWidget(self._body, body)
         self._body.hide()
@@ -684,7 +755,7 @@ class TranslationsPage(_Rows):
         todo, ready, failed = t.queue(), self._jobs("ready"), self._jobs("failed")
         asleep = bool(todo) and not _running()
         now = ([(r["name"], r["page"], r["pages"], r["job"] and r["job"]["state"], round(r["ends"] / 60)) for r in todo],
-               [j["name"] for j in ready], [j["name"] for j in failed], asleep, int(time.time() / 60))
+               [j["name"] for j in ready], [j["name"] for j in failed], asleep, int(time.time() / 60), t.note)
         if now == self._shown:
             return
         self._shown = now
@@ -703,6 +774,8 @@ class TranslationsPage(_Rows):
             layout.addLayout(row)
             layout.addSpacing(8)
 
+        if t.note:
+            layout.addWidget(_label(t.note, 14))
         if ready:
             heading("Ready in English", self._all_buttons(ready) if len(ready) > 1 else ())
             for j in ready:
@@ -714,7 +787,7 @@ class TranslationsPage(_Rows):
                     f"{pages:,} {'page' if pages == 1 else 'pages'}, {_about(todo[-1]['ends'])}")
             if asleep:
                 layout.addWidget(_label("Manga Drop is not running, so nothing is being translated right now.", 14))
-                layout.addWidget(_button("Start it", _start_manga_drop), 0, Qt.AlignmentFlag.AlignLeft)
+                layout.addWidget(_button("Start it", t.wake), 0, Qt.AlignmentFlag.AlignLeft)
                 layout.addSpacing(8)
             for r in todo:
                 job, comic = r["job"], r["job"]["comic"] if r["job"] else None

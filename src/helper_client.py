@@ -43,6 +43,16 @@ def _data() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", ""), "ComicHelper")
 
 
+def tag_list() -> list[tuple[str, list[str]]]:
+    """The person's own tag list: each tag with the other words for it. Read from its
+    file, so it is there at once, also when the helper has not started."""
+    try:
+        rows = json.loads((_data() / "tags.json").read_text(encoding="utf-8"))["tags"]
+        return [(str(r[0]), [str(w) for w in r[1]]) for r in rows]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return []
+
+
 class Helper(QObject):
     state_changed = pyqtSignal(dict)
     _back = pyqtSignal(object)

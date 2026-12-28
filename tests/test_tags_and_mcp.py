@@ -152,6 +152,36 @@ class App(Base):
         self.assertEqual(sorted(d.added()), ["Brand new", "Horror"])
         self.assertEqual(d.removed(), ["Short"])
 
+    def test_the_dialog_shows_the_whole_tag_list_in_alphabetical_order(self):
+        from unittest import mock
+        import bookshelf
+        from tags_view import TagDialog
+        names = [f"tag {n:03d}" for n in range(120)] + ["Zebra", "apple"]
+        saved = Path(HOME.name, "helper", "tags.json")
+        saved.parent.mkdir(exist_ok=True)
+        saved.write_text(json.dumps({"tags": [[n, ["stripes"] if n == "Zebra" else [], False, ""] for n in names]}))
+        self.addCleanup(saved.unlink)
+        self.lib.add_tags_to_comics([self.all[0]], ["Horror"])
+
+        def use(d):
+            shown = lambda: [d._list.item(i).text() for i in range(d._list.count()) if not d._list.isRowHidden(i)]
+            self.assertEqual(shown(), sorted([*names, "Horror"], key=str.casefold))
+            d.show()
+            spin(0.2)
+            d._input.setText("stripes")
+            self.assertEqual(shown(), ["Zebra"])
+            d._list.itemClicked.emit(d._list.item(d._list.count() - 1))
+            self.assertEqual((d._input.text(), len(shown())), ("", 123))
+            d._input.setText("hor")             # only looking
+            d._save()
+            return d.result()
+
+        with mock.patch.object(TagDialog, "exec", use):
+            self.w._bookshelf._edit_tags([self.all[0]])
+        self.assertEqual(self.lib.get_tags_for_comic(self.all[0]), ["Horror", "Zebra"])
+        saved.write_text("broken")
+        self.assertEqual(bookshelf.tag_list(), [])
+
     def test_menu_shortcuts_work_without_a_menu_bar(self):
         if sys.platform != "darwin":
             owned = set(self.w.actions())

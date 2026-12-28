@@ -147,6 +147,95 @@ class Page(Translate):
         base.spin(0.1)
         self.assertTrue(self.shelf._translate_bar.isHidden())
 
+    def press(self, where, words):
+        from PyQt6.QtWidgets import QPushButton
+        next(b for b in where._body.findChildren(QPushButton) if b.text() == words).click()
+        base.spin(0.4)
+
+    def ready(self):
+        """Both Alpha comics in English."""
+        self.t.start([c.id for c in self.lib.get_all_comics() if "Alpha" in c.file_path and "English" not in c.file_path])
+        base.spin(0.8)
+        for job in list(self.t.jobs):
+            self.finish(job)
+        jobs = list(self.t.jobs)
+        self.assertEqual([j["state"] for j in jobs], ["ready", "ready"])
+        return jobs
+
+    def test_the_keep_buttons_finish_the_job_and_say_so(self):
+        bar = self.shelf._translate_bar
+        jobs = self.ready()
+        self.press(bar, "Keep both for all")
+        self.assertEqual((self.t.jobs, self.t.note), ([], "Kept both versions of 2 comics."))
+        self.assertFalse(bar.isHidden())            # says so for a moment
+        self.t.say("")
+        self.assertTrue(bar.isHidden())
+        for j in jobs:
+            os.remove(j["file"])
+            self.lib.remove_comic(j["english"])
+
+        jobs = self.ready()
+        kept = {j["source"]: Path(j["source"]).read_bytes() for j in jobs}
+        with mock.patch.object(translating.QFile, "moveToTrash", side_effect=lambda p: (os.remove(p) or True, "")):
+            self.shelf.show_translations()
+            base.spin(0.4)
+            self.press(self.shelf._grid_widget.findChild(translating.TranslationsPage), "Keep only English")
+            self.assertEqual(len(self.t.jobs), 1)
+            self.assertIn("Recycle Bin", self.t.note)
+            self.window._sidebar._btn_home.click()
+            base.spin(0.4)
+            self.press(bar, "Keep only English")
+        self.assertEqual((self.t.jobs, json.loads(self.t._file.read_text())), ([], []))
+        self.assertEqual([p for p in kept if Path(p).exists()], [])
+        for j in jobs:                              # as it was, for the other tests
+            os.remove(j["file"])
+            self.lib.remove_comic(j["english"])
+            Path(j["source"]).write_bytes(kept[j["source"]])
+        base.LibraryScanner(self.lib, folder=base.COMICS).run()
+
+    def test_what_was_chosen_before_is_cleared(self):
+        one, two = self.ready()
+        source = Path(one["source"])
+        data = source.read_bytes()
+        source.unlink()                             # its row stayed in the version before
+        os.remove(two["file"])
+        self.t.check()
+        self.assertEqual(self.t.jobs, [])
+        source.write_bytes(data)
+        os.remove(one["file"])
+        for j in (one, two):
+            self.lib.remove_comic(j["english"])
+
+    def test_closing_the_bar_and_a_translator_that_stopped(self):
+        bar = self.shelf._translate_bar
+        first, second = [c.id for c in self.lib.get_all_comics() if "Alpha" in c.file_path]
+        self.t.start([first])
+        base.spin(0.6)
+        job = self.t.jobs[0]
+        self.places[1].joinpath("_status.txt").write_text(f"Current: {job['name']} \u2014 page 2/3: x\n", encoding="utf-8")
+        self.t.check()
+        self.press(bar, "\u2715")
+        self.assertTrue(bar.isHidden())
+        self.t.check()
+        self.assertTrue(bar.isHidden())
+        self.assertEqual(job["page"], 2)            # it goes on
+        self.t.start([second])
+        base.spin(0.6)
+        self.assertFalse(bar.isHidden())            # another comic was sent
+        translating._start_manga_drop.reset_mock()
+        with mock.patch.object(translating, "_running", return_value=False):
+            self.t.check()
+            base.spin(0.3)
+            self.t.check()
+            base.spin(0.3)
+            translating._start_manga_drop.assert_called_once()      # by itself, but not again and again
+            self.press(bar, "Start it")
+            self.assertEqual(translating._start_manga_drop.call_count, 2)
+            self.press(bar, "Cancel")               # also the one it was in the middle of
+            self.press(bar, "Cancel")
+        self.assertEqual((self.t.jobs, list(self.places[0].glob("*.cbz"))), ([], []))
+        self.assertTrue(bar.isHidden())
+
     def test_times(self):
         self.assertEqual([translating._about(s) for s in (5, 1500, 3600, 7800)],
                          ["about 1 min", "about 25 min", "about 1 h", "about 2 h 10 min"])

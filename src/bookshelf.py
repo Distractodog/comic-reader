@@ -97,7 +97,7 @@ from archive_handler import open_comic
 from preloader import decode
 import themes
 from tags_view import ChipFlow, TagDialog, TagsPage
-from helper_client import Helper
+from helper_client import Helper, tag_list
 from translating import TranslateBar, TranslationsPage, Translator, can_translate
 from long_paths import on_disk
 from scroll_bar import OverlayScrollBar
@@ -3128,7 +3128,11 @@ class BookshelfView(QWidget):
             title = (comic_name(comic)) if comic else "Tags"
         else:
             title = f"{len(comic_ids)} comics"
-        dlg = TagDialog(title, self._library.get_tag_counts(), shared, self)
+        known = tag_list()                      # the whole list, also the tags no comic has yet
+        used = self._library.get_tag_counts()
+        mine = {name.lower() for name, _ in used}
+        dlg = TagDialog(title, used + [(name, 0) for name, _ in known if name.lower() not in mine], shared, self,
+                        words=dict(known))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         if dlg.added():
@@ -3162,6 +3166,9 @@ class BookshelfView(QWidget):
         for loader in filter(None, (self._bg_loader, self._bg_other)):
             loader.wait(3000)       # it may be reading that very file: Windows would not let it go
         problems = [p for j in jobs if (p := self.translator.drop_original(j))]
+        if done := len(jobs) - len(problems):
+            self.translator.say(f"The original of {jobs[0]['title']} is in the Recycle Bin. The English one stays." if len(jobs) == 1
+                                else f"{done} originals are in the Recycle Bin. The English ones stay.")
         if problems:
             QMessageBox.warning(self, "Original kept", "\n".join(dict.fromkeys(problems)))
 
@@ -3173,7 +3180,7 @@ class BookshelfView(QWidget):
         bar = self._scroll.verticalScrollBar()
         at = bar.value()
         self._repopulate()
-        QTimer.singleShot(0, lambda: bar.setValue(at))
+        QTimer.singleShot(0, lambda: None if sip.isdeleted(bar) else bar.setValue(at))
 
     def _exit_selection_mode(self):
         self._selection_mode = False

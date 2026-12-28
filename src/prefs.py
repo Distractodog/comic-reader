@@ -41,6 +41,7 @@ KEEP_AWAKE = "reading/keep_awake"           # bool — the screen stays on
 FOLDERS_FIRST = "library/folders_first"     # bool
 SMART_NAMES = "library/smart_names"         # bool — only the important part of a name
 AUTO_REFRESH = "library/auto_refresh"       # bool — look for new comics by itself
+TRANSLATE_BAR = "library/translate_bar"     # bool — the bar below the library while something is translated
 SHOW_HIDDEN = "library/show_hidden"         # bool
 STORED_TITLES = "library/stored_titles"     # bool — names from inside the files, not the file names
 
@@ -50,6 +51,7 @@ EBOOK_FONT_FAMILY = "ebook/font_family"     # str ('' = app default)
 # ----- defaults -----
 _DEFAULTS = {
     THEME: "dark",
+    TRANSLATE_BAR: True,
     ANIMATIONS: True,
     TILE_SIZE: "medium",
     SIDEBAR_EXPANDED: False,
