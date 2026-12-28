@@ -239,7 +239,7 @@ class _ReaderTool(QPushButton):
     """Reader button: a drawn icon with its name beside it."""
 
     # How wide each icon is drawn; the words start 8 after it.
-    ICON_W = {"bookmark": 15, "favorite": 19, "page": 13, "more": 16, "translate": 19}
+    ICON_W = {"bookmark": 15, "favorite": 19, "page": 13, "more": 16, "translate": 19, "tag": 18}
 
     def __init__(self, kind: str, text: str = "", tip: str = "", parent=None):
         super().__init__(parent)
@@ -255,9 +255,12 @@ class _ReaderTool(QPushButton):
     def _icon_w(self) -> int:
         return self.ICON_W.get(self._kind.removesuffix("_on"), 20)
 
+    def width_with_words(self) -> int:
+        words = QFontMetrics(themes.ui_font(14)).horizontalAdvance(self._words) + 8 if self._words else 0
+        return 24 + self._icon_w() + words
+
     def _fit(self) -> None:
-        words = QFontMetrics(themes.ui_font(14)).horizontalAdvance(self._words) + 8
-        self.setFixedWidth(24 + self._icon_w() + (words if self._show_words else 0))
+        self.setFixedWidth(self.width_with_words() if self._show_words else 24 + self._icon_w())
         self.update()
 
     def set_words(self, text: str) -> None:
@@ -358,6 +361,7 @@ class _ReaderBar(QWidget):
     manga_requested = pyqtSignal()
     translate_requested = pyqtSignal()
     favorite_requested = pyqtSignal()
+    tags_requested = pyqtSignal()
     image_requested = pyqtSignal()
     back_requested = pyqtSignal()
     HEIGHT = 50
@@ -385,6 +389,7 @@ class _ReaderBar(QWidget):
         layout.addStretch(1)
         self._bookmark_btn = tool("bookmark", "Bookmarks", "", self.bookmark_requested)
         self._favorite_btn = tool("favorite", "Favorite", "", self.favorite_requested)
+        self._tags_btn = tool("tag", "Tags", "", self.tags_requested)
         self._image_btn = tool("image", "Image settings", "", self.image_requested)
         self._fit_btn = tool("fit_width", "Fit width", "Fit image", self.fit_requested)
         self._page_mode_btn = tool("page", "One page", "Page layout", self.page_mode_requested)
@@ -400,24 +405,31 @@ class _ReaderBar(QWidget):
         self._page_mode_btn.set_kind("pages" if pages.startswith("Two") else "page")
         self._page_mode_btn.set_words(pages)
         self._manga_btn.set_on(manga)
+        self._words_if_they_fit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for btn in (self._translate_btn, self._bookmark_btn, self._favorite_btn, self._image_btn, self._fit_btn,
-                    self._page_mode_btn, self._manga_btn):
-            btn.show_words(self.width() >= 900)
+        self._words_if_they_fit()
+
+    def _words_if_they_fit(self) -> None:
+        tools = self.findChildren(_ReaderTool)
+        fits = self.width() >= max(900, sum(b.width_with_words() for b in tools if not b.isHidden()))
+        for btn in tools:
+            btn.show_words(fits)
 
     def set_comic_tools_visible(self, visible: bool) -> None:
         """Bookmarks/fit/page/manga only apply to image comics, not text EPUBs."""
         for btn in (self._bookmark_btn, self._favorite_btn, self._image_btn, self._fit_btn,
                     self._page_mode_btn, self._manga_btn):
             btn.setVisible(visible)
+        self._words_if_they_fit()
 
     def set_translate(self, state: str, progress: str = "") -> None:
         """'' hides the button, 'can' offers it, 'busy' says it is under way."""
         self._translate_btn.setVisible(bool(state))
         self._translate_btn.set_on(state == "busy")
         self._translate_btn.set_words(f"Translating{progress}" if state == "busy" else "Translate")
+        self._words_if_they_fit()
 
     def apply_theme(self, c: dict):
         self.setStyleSheet("#ReaderBar { background: #000000; border: none; }")
@@ -1166,6 +1178,7 @@ class MainWindow(QMainWindow):
         self._reader_bar.manga_requested.connect(self._toggle_manga)
         self._reader_bar.translate_requested.connect(self._translate_current)
         self._reader_bar.favorite_requested.connect(self._toggle_favorite)
+        self._reader_bar.tags_requested.connect(self._tag_current)
         self._reader_bar.image_requested.connect(self._show_image_settings)
         self._reader_bar.back_requested.connect(self._back_to_library)
         self._bars_on = False
@@ -2080,6 +2093,10 @@ class MainWindow(QMainWindow):
             self._is_favorite = self._library.toggle_favorite(self._current_comic_id)
             self._sync_reader_labels()
 
+    def _tag_current(self) -> None:
+        if self._current_comic_id is not None:
+            self._bookshelf.pick_tags([self._current_comic_id], self)    # the library redraws on the way back
+
     def _toggle_manga(self) -> None:
         self._is_manga = not self._is_manga
         self.viewer.set_rtl(self._is_manga)
@@ -2534,6 +2551,7 @@ class MainWindow(QMainWindow):
         default_rtl = prefs.get_bool(prefs.DEFAULT_RTL)
         if comic is not None:
             self._current_comic_id = comic.id
+            self._reader_bar._tags_btn.show()
             if self._opening_target_page is not None:
                 limit = max(0, self._reader.page_count() - 1)
                 self._current_page = max(0, min(self._opening_target_page, limit))
@@ -2554,6 +2572,7 @@ class MainWindow(QMainWindow):
         else:
             defaults = self._global_reading_defaults()
             self._current_comic_id = None
+            self._reader_bar._tags_btn.hide()     # not in the library
             self._current_page = 0
             self._webtoon_mode = defaults.reading_mode == "webtoon"
             self._spread_mode = bool(defaults.spread) and not self._webtoon_mode
@@ -2694,6 +2713,7 @@ class MainWindow(QMainWindow):
             if comic.read_status == "read":
                 start_at_top = self._ask_completed_comic_open(title)
             self._current_comic_id = comic.id
+            self._reader_bar._tags_btn.show()
             start_chapter = (
                 0
                 if start_at_top
@@ -2705,6 +2725,7 @@ class MainWindow(QMainWindow):
                 self._library.update_metadata(comic.id, page_count=chapters)
         else:
             self._current_comic_id = None
+            self._reader_bar._tags_btn.hide()     # not in the library
             start_chapter = 0
 
         self._ebook = book

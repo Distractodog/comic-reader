@@ -51,11 +51,8 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication,
     QStackedWidget,
-    QComboBox,
     QDialog,
-    QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QInputDialog,
@@ -63,7 +60,6 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMenu,
     QMessageBox,
-    QProgressDialog,
     QPushButton,
     QScrollArea,
     QStyle,
@@ -72,7 +68,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from batch_tools import BatchPlan, BatchWorker, plan_convert_to_cbz, plan_rename_from_metadata
 from app_info import app_settings
 from library import (
     BookmarkEntry,
@@ -80,12 +75,10 @@ from library import (
     DisplayOrder,
     Folder,
     Library,
-    ReadingSettings,
     Shelf,
     apply_custom_display_order_items,
     comic_name,
     folder_name,
-    is_inside,
     natural_key,
 )
 import controls
@@ -1864,9 +1857,6 @@ class BookshelfView(QWidget):
         self._reflow_anims: list[QPropertyAnimation] = []
         self._cover_loader: _CoverLoader | None = None
         self._cover_gen: int = 0
-        self._batch_thread: QThread | None = None
-        self._batch_worker: BatchWorker | None = None
-        self._batch_progress: QProgressDialog | None = None
 
         self._sort_by = "title"
         self._sort_order = "asc"
@@ -2167,10 +2157,6 @@ class BookshelfView(QWidget):
             menu.addAction("New bookshelf…").triggered.connect(self._create_shelf)
         if self._selection_mode and self._has_any_selection():
             menu.addAction("Tags…").triggered.connect(self._batch_add_tags)
-            if shelves := list(self._selected_shelf_ids):
-                self._add_series_entries(menu, sorted(self._known_folder_paths(shelves)), shelves)
-            elif self._selected_folder_paths:
-                self._add_series_entries(menu, sorted(self._selected_folder_paths))
         menu.addAction("Hidden comics").triggered.connect(self.show_hidden)
         if self.fill_more_menu is not None:
             self.fill_more_menu(menu)
@@ -2219,7 +2205,7 @@ class BookshelfView(QWidget):
             self._selection_mode
             and shelf_id in self._selected_shelf_ids
         ):
-            self._show_multi_shelf_series_menu(list(self._selected_shelf_ids), gx, gy)
+            self._show_comics_menu(self._resolve_batch_comic_ids(), gx, gy)
             return
         shelf = next((s for s in self._library.get_shelves() if s.id == shelf_id), None)
         if shelf is None:
@@ -3118,9 +3104,15 @@ class BookshelfView(QWidget):
             self.refresh_in_place()
 
     def _edit_tags(self, comic_ids: list[int]) -> None:
-        """Tick tags on or off for one comic, or for several at once."""
+        if self.pick_tags(comic_ids, self):
+            if self._selection_mode:
+                self._exit_selection_mode()
+            self.refresh_in_place()
+
+    def pick_tags(self, comic_ids: list[int], parent) -> bool:
+        """Tick tags on or off for one comic, or for several at once. True once saved."""
         if not comic_ids:
-            return
+            return False
         have = [set(self._library.get_tags_for_comic(cid)) for cid in comic_ids]
         shared = sorted(set.intersection(*have), key=str.lower)
         if len(comic_ids) == 1:
@@ -3131,17 +3123,15 @@ class BookshelfView(QWidget):
         known = tag_list()                      # the whole list, also the tags no comic has yet
         used = self._library.get_tag_counts()
         mine = {name.lower() for name, _ in used}
-        dlg = TagDialog(title, used + [(name, 0) for name, _ in known if name.lower() not in mine], shared, self,
+        dlg = TagDialog(title, used + [(name, 0) for name, _ in known if name.lower() not in mine], shared, parent,
                         words=dict(known))
         if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
+            return False
         if dlg.added():
             self._library.add_tags_to_comics(comic_ids, dlg.added())
         if dlg.removed():
             self._library.remove_tags_from_comics(comic_ids, dlg.removed())
-        if self._selection_mode:
-            self._exit_selection_mode()
-        self.refresh_in_place()
+        return True
 
     def _explain_tags(self, comic_id: int) -> None:
         from helper_pages import WhyDialog
@@ -4037,126 +4027,67 @@ class BookshelfView(QWidget):
             lambda: favorite(not liked))
 
     def _on_comic_context_menu(self, comic_id: int, gx: int, gy: int):
-        is_multi = comic_id in self._selected_ids and len(self._selected_ids) > 1
-        target_ids = list(self._selected_ids) if is_multi else [comic_id]
+        if comic_id in self._selected_ids and len(self._selected_ids) > 1:
+            self._show_comics_menu(self._resolve_batch_comic_ids(), gx, gy)
+        else:
+            self._show_comics_menu([comic_id], gx, gy)
+
+    def _show_comics_menu(self, target_ids: list[int], gx: int, gy: int) -> None:
+        """The right-click menu of one comic, or of everything selected."""
+        if not target_ids:
+            return
         n = len(target_ids)
-
         menu = themes.TileMenu(parent=self)
-
-        # Hidden view — restore or permanently delete
         if self._show_hidden_mode:
-            restore_label = f"Restore {n} to library" if is_multi else "Restore to library"
-            menu.addAction(restore_label).triggered.connect(
-                lambda: self._restore_comics(target_ids)
-            )
+            menu.addAction("Restore to library" if n == 1 else f"Restore {n} to library").triggered.connect(
+                lambda: self._restore_comics(target_ids))
             menu.addSeparator()
-            delete_label = (
-                f"Delete {n} from disk…" if is_multi else "Delete from disk…"
-            )
-            menu.addAction(delete_label).triggered.connect(
-                lambda: self._delete_comics_from_disk(target_ids)
-            )
+            self._add_delete_entry(menu, target_ids)
             menu.pop_up(gx, gy)
             return
 
+        comics = [c for i in target_ids if (c := self._library.get_comic_by_id(i))]
+        count = "" if n == 1 else f" ({n} selected)"
         self._add_reading_entries(menu, target_ids)
-        comic = self._library.get_comic_by_id(comic_id)
-        if comic and comic.hidden:
-            menu.addAction("Show again").triggered.connect(lambda: self._restore_comics(target_ids))
-        if not is_multi and comic and comic.cover_path:
-            menu.addAction("Set as background").triggered.connect(
-                lambda: self._set_background(comic.cover_path, comic_id=comic_id)
-            )
+        menu.addSeparator()
+        menu.addAction(f"Tags…{count}").triggered.connect(lambda: self._edit_tags(target_ids))
+        if n == 1 and self.helper.available and self._library.get_tags_for_comic(target_ids[0]):
+            menu.addAction("Why these tags…").triggered.connect(lambda: self._explain_tags(target_ids[0]))
         if self.translator.available:
-            sendable = [
-                i for i in target_ids
-                if not self.translator.job_for(i)
-                and (c := self._library.get_comic_by_id(i)) and can_translate(c.file_path)
-            ]
+            sendable = [c.id for c in comics
+                        if not self.translator.job_for(c.id) and can_translate(c.file_path)]
             if sendable:
-                menu.addAction(
-                    f"Translate to English ({len(sendable)} selected)" if is_multi
-                    else "Translate to English"
-                ).triggered.connect(lambda: self._translate(sendable))
-        menu.addAction(f"Tags… ({n} selected)" if is_multi else "Tags…").triggered.connect(
-            lambda: self._edit_tags(target_ids)
-        )
-        tile_menu, menu = menu, menu.addMenu("More")
-        if self.helper.available and not is_multi:
-            menu.addAction("Why these tags…").triggered.connect(lambda: self._explain_tags(comic_id))
-        # Metadata / grouping
-        meta_label = f"Edit metadata… ({n} selected)" if is_multi else "Edit metadata…"
-        menu.addAction(meta_label).triggered.connect(
-            lambda: self._edit_metadata(target_ids)
-        )
-        if is_multi and self._current_folder:
-            menu.addAction("Set chapter order").triggered.connect(
-                lambda: self._set_chapter_order(target_ids)
-            )
-            menu.addAction("Link as reading series…").triggered.connect(
-                lambda: self._group_as_series(target_ids)
-            )
-        if self._current_folder:
-            selected = [
-                c for cid in target_ids
-                if (c := self._library.get_comic_by_id(cid)) is not None and c.series
-            ]
-            series_names = {c.series for c in selected}
-            if len(series_names) == 1 and len(selected) == len(target_ids):
-                series_name = next(iter(series_names))
-                menu.addAction("Remove series link").triggered.connect(
-                    lambda: self._remove_series_link(self._current_folder, series_name)
-                )
-            elif len(series_names) > 1:
-                menu.addAction("Remove series link").triggered.connect(
-                    lambda: self._remove_comics_from_series(target_ids)
-                )
-
+                menu.addAction("Translate to English" if n == 1
+                               else f"Translate to English ({len(sendable)} selected)").triggered.connect(
+                    lambda: self._translate(sendable))
+        if n == 1 and comics:
+            self._add_cover_entries(menu, comics[0])
         menu.addSeparator()
-        batch_menu = menu.addMenu("Batch")
-        batch_menu.addAction("Convert to CBZ…").triggered.connect(
-            lambda: self._plan_batch_convert(target_ids)
-        )
-        batch_menu.addAction("Rename from metadata…").triggered.connect(
-            lambda: self._plan_batch_rename(target_ids)
-        )
+        if comics and all(c.hidden for c in comics):
+            menu.addAction("Show again").triggered.connect(lambda: self._restore_comics(target_ids))
+        else:
+            menu.addAction("Remove from library…" if n == 1 else f"Remove {n} from library…").triggered.connect(
+                lambda: self._remove_comics_from_library(target_ids))
+        self._add_delete_entry(menu, target_ids)
+        menu.pop_up(gx, gy)
 
-        # Cover & background (single comic only)
-        if not is_multi:
-            comic = self._library.get_comic_by_id(comic_id)
-            bg_noun = self._background_noun(self._current_scope_parts())
-            cover_menu = menu.addMenu("Cover && Background")
-            cover_menu.addAction("Set cover from page…").triggered.connect(
-                lambda: self._set_comic_cover_from_page(comic_id)
-            )
-            cover_menu.addAction("Choose cover image…").triggered.connect(
-                lambda: self._set_comic_cover_from_image(comic_id)
-            )
-            if comic and comic.cover_override:
-                cover_menu.addAction("Reset cover to default").triggered.connect(
-                    lambda: self._reset_comic_cover(comic_id)
-                )
-            if comic and comic.cover_path:
-                cover_menu.addSeparator()
-                cover_menu.addAction("Set as folder cover").triggered.connect(
-                    lambda: self._use_comic_as_folder_cover(comic_id)
-                )
-            if self._scope_has_own_background():
-                cover_menu.addAction(f"Clear {bg_noun} background").triggered.connect(
-                    lambda: self._clear_background()
-                )
+    def _add_delete_entry(self, menu, comic_ids: list[int]) -> None:
+        n = len(comic_ids)
+        menu.addAction("Delete from disk…" if n == 1 else f"Delete {n} from disk…").triggered.connect(
+            lambda: self._delete_comics_from_disk(comic_ids))
 
+    def _add_cover_entries(self, menu, comic: Comic) -> None:
         menu.addSeparator()
-        remove_label = f"Remove {n} from library…" if is_multi else "Remove from library…"
-        menu.addAction(remove_label).triggered.connect(
-            lambda: self._remove_comics_from_library(target_ids)
-        )
-        delete_label = f"Delete {n} from disk…" if is_multi else "Delete from disk…"
-        menu.addAction(delete_label).triggered.connect(
-            lambda: self._delete_comics_from_disk(target_ids)
-        )
-
-        tile_menu.pop_up(gx, gy)
+        if comic.cover_path:
+            menu.addAction("Set as background").triggered.connect(
+                lambda: self._set_background(comic.cover_path, comic_id=comic.id))
+            menu.addAction("Set as folder cover").triggered.connect(
+                lambda: self._use_comic_as_folder_cover(comic.id))
+        cover_menu = menu.addMenu("Change cover")
+        cover_menu.addAction("Use a page…").triggered.connect(lambda: self._set_comic_cover_from_page(comic.id))
+        cover_menu.addAction("Use an image…").triggered.connect(lambda: self._set_comic_cover_from_image(comic.id))
+        if comic.cover_override:
+            cover_menu.addAction("Back to the first page").triggered.connect(lambda: self._reset_comic_cover(comic.id))
 
     def _toggle_favorite(self, comic_id: int):
         self._library.toggle_favorite(comic_id)
@@ -4210,105 +4141,6 @@ class BookshelfView(QWidget):
             self.shelf_changed.emit()
 
     # ----- Batch tools -----
-
-    def _selected_comics_for_batch(self, comic_ids: list[int]) -> list[Comic]:
-        comics: list[Comic] = []
-        for cid in comic_ids:
-            comic = self._library.get_comic_by_id(cid)
-            if comic:
-                comics.append(comic)
-        return comics
-
-    def _plan_batch_convert(self, comic_ids: list[int]) -> None:
-        plan = plan_convert_to_cbz(self._selected_comics_for_batch(comic_ids))
-        self._confirm_and_run_batch(plan, "Convert to CBZ")
-
-    def _plan_batch_rename(self, comic_ids: list[int]) -> None:
-        plan = plan_rename_from_metadata(self._selected_comics_for_batch(comic_ids))
-        self._confirm_and_run_batch(plan, "Rename from Metadata")
-
-    def _confirm_and_run_batch(self, plan: BatchPlan, title: str) -> None:
-        if not plan.tasks:
-            skipped = "\n".join(f"- {Path(p).name}: {why}" for p, why in plan.skipped[:8])
-            QMessageBox.information(
-                self,
-                title,
-                "No files can be processed."
-                + (f"\n\nSkipped:\n{skipped}" if skipped else ""),
-            )
-            return
-
-        preview = "\n".join(
-            f"- {Path(t.source).name} → {Path(t.target).name}"
-            for t in plan.tasks[:8]
-        )
-        if len(plan.tasks) > 8:
-            preview += f"\n- ...and {len(plan.tasks) - 8} more"
-        skipped = ""
-        if plan.skipped:
-            skipped = "\n\nSkipped:\n" + "\n".join(
-                f"- {Path(p).name}: {why}" for p, why in plan.skipped[:6]
-            )
-            if len(plan.skipped) > 6:
-                skipped += f"\n- ...and {len(plan.skipped) - 6} more"
-        reply = QMessageBox.question(
-            self,
-            title,
-            f"Process {len(plan.tasks)} file(s)?\n\n{preview}{skipped}\n\n"
-            "Original files are not deleted.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-        self._run_batch(plan, title)
-
-    def _run_batch(self, plan: BatchPlan, title: str) -> None:
-        self._batch_thread = QThread(self)
-        self._batch_worker = BatchWorker(self._library, plan)
-        self._batch_worker.moveToThread(self._batch_thread)
-
-        self._batch_progress = QProgressDialog(title, "Cancel", 0, len(plan.tasks), self)
-        self._batch_progress.setWindowModality(Qt.WindowModality.WindowModal)
-        self._batch_progress.canceled.connect(self._batch_worker.cancel)
-
-        self._batch_thread.started.connect(self._batch_worker.run)
-        self._batch_worker.progress.connect(self._on_batch_progress)
-        self._batch_worker.finished.connect(self._on_batch_finished)
-        self._batch_worker.finished.connect(self._batch_thread.quit)
-        self._batch_thread.finished.connect(self._batch_worker.deleteLater)
-        self._batch_thread.finished.connect(self._batch_thread.deleteLater)
-        self._batch_thread.start()
-
-    def _on_batch_progress(self, current: int, total: int, name: str) -> None:
-        if not self._batch_progress:
-            return
-        self._batch_progress.setMaximum(total)
-        self._batch_progress.setValue(current)
-        self._batch_progress.setLabelText(name)
-
-    def _on_batch_finished(self, result) -> None:
-        if self._batch_progress:
-            self._batch_progress.close()
-        self._batch_thread = None
-        self._batch_worker = None
-        self._batch_progress = None
-
-        self._clear_selection()
-        self._nav_transition(self._repopulate)
-        self.shelf_changed.emit()
-
-        pieces = [f"Completed: {result.completed}"]
-        if result.skipped:
-            pieces.append(f"Skipped: {len(result.skipped)}")
-        if result.errors:
-            pieces.append(f"Errors: {len(result.errors)}")
-        detail = "\n".join(pieces)
-        if result.errors:
-            detail += "\n\n" + "\n".join(
-                f"- {Path(p).name}: {err}" for p, err in result.errors[:8]
-            )
-        QMessageBox.information(self, "Batch Complete", detail)
 
     # ----- Hide / restore -----
 
@@ -4402,7 +4234,7 @@ class BookshelfView(QWidget):
             self._selection_mode
             and folder_path in self._selected_folder_paths
         ):
-            self._show_multi_folder_series_menu(list(self._selected_folder_paths), gx, gy)
+            self._show_comics_menu(self._resolve_batch_comic_ids(), gx, gy)
             return
         self._show_folder_menu(folder_path, gx, gy)
 
@@ -4416,364 +4248,38 @@ class BookshelfView(QWidget):
             )
         return self._library.get_comics_below(folder_path)
 
-    def _known_folder_paths(self, shelf_ids: list[int] | None = None) -> set[str]:
-        """Distinct parent_dir paths visible for the current batch context."""
-        if shelf_ids:
-            paths: set[str] = set()
-            for shelf_id in shelf_ids:
-                for comic in self._library.get_comics_in_shelf(shelf_id):
-                    paths.add(str(Path(comic.file_path).parent))
-            return paths
-        if self._current_shelf_id is not None:
-            return {
-                str(Path(c.file_path).parent)
-                for c in self._library.get_comics_in_shelf(self._current_shelf_id)
-            }
-        return {
-            str(Path(c.file_path).parent)
-            for c in self._library.get_unsorted_comics()
-        }
-
-    def _expand_folder_paths_to_subfolders(
-        self, root_paths: list[str], shelf_ids: list[int] | None = None
-    ) -> list[str]:
-        """Include every nested subfolder under the selected folder roots."""
-        known = self._known_folder_paths(shelf_ids)
-        expanded: set[str] = set()
-        for root in root_paths:
-            for path in known:
-                if is_inside(path, root):
-                    expanded.add(path)
-        return sorted(expanded)
-
-    def _comics_for_batch_folder(
-        self, folder_path: str, shelf_ids: list[int] | None = None
-    ) -> list[Comic]:
-        if shelf_ids:
-            by_id: dict[int, Comic] = {}
-            for shelf_id in shelf_ids:
-                for comic in self._library.get_comics_in_shelf_for_folder(
-                    shelf_id, folder_path
-                ):
-                    by_id[comic.id] = comic
-            return list(by_id.values())
-        if self._current_shelf_id is not None or self._show_hidden_mode:
-            return self._comics_for_folder_menu(folder_path)
-        return self._library.get_comics_in_folder(folder_path)
-
-    def _show_multi_shelf_series_menu(
-        self, shelf_ids: list[int], gx: int, gy: int
-    ) -> None:
-        folder_paths = sorted(self._known_folder_paths(shelf_ids))
-        n = len(shelf_ids)
-        label = f"{n} bookshelf" if n == 1 else f"{n} bookshelves"
-        self._show_multi_folder_series_menu(
-            folder_paths, gx, gy, shelf_ids=shelf_ids, selection_label=label
-        )
-
-    def _show_multi_folder_series_menu(
-        self,
-        folder_paths: list[str],
-        gx: int,
-        gy: int,
-        *,
-        shelf_ids: list[int] | None = None,
-        selection_label: str | None = None,
-    ) -> None:
-        menu = themes.make_menu(self)
-        self._add_series_entries(menu, folder_paths, shelf_ids, selection_label)
-        menu.exec(QPoint(gx, gy))
-
-    def _add_series_entries(self, menu, folder_paths: list[str], shelf_ids: list[int] | None = None,
-                            selection_label: str | None = None) -> None:
-        expanded = self._expand_folder_paths_to_subfolders(folder_paths, shelf_ids)
-        series_menu = menu.addMenu("Series")
-        eligible = [
-            fp
-            for fp in expanded
-            if len(self._comics_for_batch_folder(fp, shelf_ids)) >= 2
-        ]
-        if eligible:
-            if selection_label:
-                scope = selection_label
-            else:
-                n_roots = len(folder_paths)
-                n_all = len(expanded)
-                scope = f"{n_roots} folder{'s' if n_roots != 1 else ''}"
-                if n_all > n_roots:
-                    scope += f", {n_all} subfolders"
-            series_menu.addAction(
-                themes.menu_text(f"Set chapter order ({scope})")
-            ).triggered.connect(
-                lambda: self._set_chapter_order_for_folders(
-                    folder_paths, shelf_ids=shelf_ids
-                )
-            )
-            series_menu.addAction(
-                themes.menu_text(f"Link as reading series… ({scope})")
-            ).triggered.connect(
-                lambda: self._group_as_series_for_folders(
-                    folder_paths, shelf_ids=shelf_ids
-                )
-            )
-        else:
-            empty = series_menu.addAction("Need 2+ comics per folder")
-            empty.setEnabled(False)
-
-    def _persist_folder_chapter_sort(self, folder_paths: list[str]) -> None:
-        val = "chapter/asc"
-        for folder_path in folder_paths:
-            app_settings().setValue(self._folder_sort_settings_key(folder_path), val)
-
-    def _set_chapter_order_for_folders(
-        self, folder_paths: list[str], *, shelf_ids: list[int] | None = None
-    ) -> None:
-        folder_paths = self._expand_folder_paths_to_subfolders(
-            folder_paths, shelf_ids
-        )
-        affected: list[str] = []
-        comic_count = 0
-        for folder_path in folder_paths:
-            comics = self._comics_for_batch_folder(folder_path, shelf_ids)
-            if len(comics) < 2:
-                continue
-            self._library.set_comics_chapter_order([c.id for c in comics])
-            affected.append(folder_path)
-            comic_count += len(comics)
-        if not affected:
-            QMessageBox.information(
-                self,
-                "Set Chapter Order",
-                "Each folder needs at least 2 comics.",
-            )
-            return
-        self._persist_folder_chapter_sort(affected)
-        self._clear_selection()
-        if self._current_folder in affected:
-            self._apply_sort("chapter", "asc")
-            self._persist_sort()
-        self._nav_transition(self._repopulate)
-        n = len(affected)
-        self.window().statusBar().showMessage(
-            f"Set chapter order in {n} folder{'s' if n != 1 else ''}"
-            f" ({comic_count} comics)",
-            4000,
-        )
-
-    def _group_as_series_for_folders(
-        self, folder_paths: list[str], *, shelf_ids: list[int] | None = None
-    ) -> None:
-        from PyQt6.QtWidgets import QInputDialog
-
-        name, ok = QInputDialog.getText(
-            self,
-            "Link as Reading Series",
-            "Series name (applied separately in each folder):",
-        )
-        if not ok or not name.strip():
-            return
-        folder_paths = self._expand_folder_paths_to_subfolders(
-            folder_paths, shelf_ids
-        )
-        affected: list[str] = []
-        comic_count = 0
-        for folder_path in folder_paths:
-            comics = self._comics_for_batch_folder(folder_path, shelf_ids)
-            if len(comics) < 2:
-                continue
-            self._library.group_comics_as_series(
-                [c.id for c in comics], name.strip()
-            )
-            affected.append(folder_path)
-            comic_count += len(comics)
-        if not affected:
-            QMessageBox.information(
-                self,
-                "Link as Reading Series",
-                "Each folder needs at least 2 comics.",
-            )
-            return
-        self._persist_folder_chapter_sort(affected)
-        self._clear_selection()
-        if self._current_folder in affected:
-            self._apply_sort("chapter", "asc")
-            self._persist_sort()
-        self._nav_transition(self._repopulate)
-        n = len(affected)
-        self.window().statusBar().showMessage(
-            f"Linked {comic_count} comics in {n} folder{'s' if n != 1 else ''}"
-            f" as “{name.strip()}”",
-            4000,
-        )
-
-    def _comics_for_folder_grouping(self, folder_path: str) -> list[Comic]:
-        return self._comics_for_folder_menu(folder_path)
-
     def _show_folder_menu(self, folder_path: str, gx: int, gy: int) -> None:
+        comics = self._comics_for_folder_menu(folder_path)
+        if not comics:
+            return
         menu = themes.TileMenu(parent=self)
-        folder_comics = (
-            [] if self._show_hidden_mode
-            else self._comics_for_folder_grouping(folder_path)
-        )
-
-        if folder_comics:
-            self._add_reading_entries(menu, [c.id for c in folder_comics])
-            folder_scope = self._folder_menu_background_scope(folder_path)
-            menu.addAction("Set as background").triggered.connect(
-                lambda: self._set_background(
-                    self._effective_folder_cover(folder_path), folder_scope, folder_path=folder_path)
-            )
-            above, place = [], folder_path
-            while place := self._library.parent_in_tree(place):
-                above.append(place)
-            if above:
-                cover_menu = menu.addMenu("Use as cover for")
-                for place in above:
-                    cover_menu.addAction(themes.menu_text(Path(place).name)).triggered.connect(
-                        lambda checked=False, p=place: self._use_folder_as_cover(folder_path, p))
-
-        tile_menu, menu = menu, menu.addMenu("More")
-        series_menu = menu.addMenu("Series")
-        series_menu.addAction("Scan for series").triggered.connect(
-            lambda: self._scan_series_in_folder(folder_path)
-        )
-        subfolders = self._expand_folder_paths_to_subfolders([folder_path])
-        batch_eligible = [
-            fp
-            for fp in subfolders
-            if len(self._comics_for_batch_folder(fp)) >= 2
-        ]
-        if batch_eligible:
-            series_menu.addAction("Set chapter order").triggered.connect(
-                lambda: self._set_chapter_order_for_folders([folder_path])
-            )
-            series_names = {c.series for c in folder_comics if c.series}
-            if len(series_names) == 1 and folder_comics and all(c.series for c in folder_comics):
-                series_name = next(iter(series_names))
-                series_menu.addAction("Ungroup series").triggered.connect(
-                    lambda: self._remove_series_link(folder_path, series_name)
-                )
-            else:
-                series_menu.addAction("Link as reading series…").triggered.connect(
-                    lambda: self._group_as_series_for_folders([folder_path])
-                )
-        series_menu.addSeparator()
-        series_menu.addAction("Series reading settings…").triggered.connect(
-            lambda: self._show_series_reading_settings(folder_path, folder_comics)
-        )
-
-        if self._show_hidden_mode:
-            tile_menu.pop_up(gx, gy)
-            return
-
-        manual_shelves = [s for s in self._library.get_shelves() if s.kind == "manual"]
-        if manual_shelves:
-            move_menu = menu.addMenu("Move folder to shelf")
-            for shelf in manual_shelves:
-                sid = shelf.id
-                move_menu.addAction(themes.menu_text(shelf.name)).triggered.connect(
-                    lambda checked=False, fp=folder_path, s=sid: self._add_folder_to_shelf(fp, s)
-                )
-
+        self._add_reading_entries(menu, [c.id for c in comics])
         menu.addSeparator()
+        scope = self._folder_menu_background_scope(folder_path)
+        menu.addAction("Set as background").triggered.connect(
+            lambda: self._set_background(self._effective_folder_cover(folder_path), scope, folder_path=folder_path))
+        above, place = [], folder_path
+        while place := self._library.parent_in_tree(place):
+            above.append(place)
+        if above:
+            cover_menu = menu.addMenu("Use as cover for")
+            for place in above:
+                cover_menu.addAction(themes.menu_text(Path(place).name)).triggered.connect(
+                    lambda checked=False, p=place: self._use_folder_as_cover(folder_path, p))
         menu.addAction("Choose cover image…").triggered.connect(
-            lambda: self._set_folder_cover_from_image(folder_path)
-        )
+            lambda: self._set_folder_cover_from_image(folder_path))
         if self._library.get_folder_cover(folder_path):
-            menu.addAction("Reset cover to default").triggered.connect(
-                lambda: self._reset_folder_cover(folder_path)
-            )
-        folder_scope = self._folder_menu_background_scope(folder_path)
-        bg_noun = self._background_noun(folder_scope)
-        if self._scope_has_own_background(folder_scope):
-            menu.addAction(f"Clear {bg_noun} background").triggered.connect(
-                lambda: self._clear_background(folder_scope)
-            )
+            menu.addAction("Reset cover").triggered.connect(lambda: self._reset_folder_cover(folder_path))
+        shelves = [s for s in self._library.get_shelves() if s.kind == "manual"
+                   and (s.id in self._fresh_shelves or self._library.get_comics_in_shelf(s.id))]
+        if shelves:
+            shelf_menu = menu.addMenu("Add to bookshelf")
+            for shelf in shelves:
+                shelf_menu.addAction(themes.menu_text(shelf.name)).triggered.connect(
+                    lambda checked=False, s=shelf.id: self._add_folder_to_shelf(folder_path, s))
         menu.addSeparator()
-        menu.addAction("Hide this folder").triggered.connect(
-            lambda: self._hide_folder(folder_path)
-        )
-        tile_menu.pop_up(gx, gy)
-
-    def _show_series_reading_settings(self, folder_path: str, folder_comics: list) -> None:
-        series_names = sorted({c.series for c in folder_comics if c.series})
-        if not series_names:
-            QMessageBox.information(
-                self, "Series Settings",
-                "No series found in this folder. Use Series → Scan for series first."
-            )
-            return
-        if len(series_names) == 1:
-            series_name = series_names[0]
-        else:
-            series_name, ok = QInputDialog.getItem(
-                self,
-                "Series Settings",
-                "Choose a series:",
-                series_names,
-                0,
-                False,
-            )
-            if not ok:
-                return
-        current = self._library.get_series_reading_settings(folder_path, series_name)
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"Series settings — {series_name}")
-        layout = QFormLayout(dlg)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-
-        fit_options = [("Inherit", None), ("Fit page", "page"), ("Fit width", "width"),
-                       ("Fit height", "height"), ("Actual size", "actual")]
-        fit_combo = QComboBox()
-        for label, _ in fit_options:
-            fit_combo.addItem(label)
-        fit_combo.setCurrentIndex(
-            next((i for i, (_, v) in enumerate(fit_options) if v == current.fit_mode), 0)
-        )
-        layout.addRow("Fit mode:", fit_combo)
-
-        mode_options = [("Inherit", None), ("Single page", "single"), ("Webtoon scroll", "webtoon")]
-        mode_combo = QComboBox()
-        for label, _ in mode_options:
-            mode_combo.addItem(label)
-        mode_combo.setCurrentIndex(
-            next((i for i, (_, v) in enumerate(mode_options) if v == current.reading_mode), 0)
-        )
-        layout.addRow("Reading mode:", mode_combo)
-
-        spread_options = [("Inherit", None), ("On", True), ("Off", False)]
-        spread_combo = QComboBox()
-        for label, _ in spread_options:
-            spread_combo.addItem(label)
-        spread_combo.setCurrentIndex(
-            next((i for i, (_, v) in enumerate(spread_options) if v == current.spread), 0)
-        )
-        layout.addRow("Spread mode:", spread_combo)
-
-        btns = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        btns.accepted.connect(dlg.accept)
-        btns.rejected.connect(dlg.reject)
-        layout.addRow(btns)
-
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-
-        self._library.set_series_reading_settings(
-            folder_path,
-            series_name,
-            ReadingSettings(
-                fit_mode=fit_options[fit_combo.currentIndex()][1],
-                reading_mode=mode_options[mode_combo.currentIndex()][1],
-                spread=spread_options[spread_combo.currentIndex()][1],
-            ),
-        )
-        self.window().statusBar().showMessage(
-            f"Series settings saved for “{series_name}”", 4000
-        )
+        menu.addAction("Hide this folder").triggered.connect(lambda: self._hide_folder(folder_path))
+        menu.pop_up(gx, gy)
 
     def _rename_folder(self, folder_path: str) -> None:
         current_name = Path(folder_path).name
@@ -4990,64 +4496,6 @@ class BookshelfView(QWidget):
             self._nav_transition(self._repopulate)
             self.shelf_changed.emit()
 
-    def _edit_metadata(self, comic_ids: list[int]):
-        from metadata_editor import MetadataDialog
-        comics = [c for cid in comic_ids if (c := self._library.get_comic_by_id(cid))]
-        if not comics:
-            return
-        comic_tags = {c.id: self._library.get_tags_for_comic(c.id) for c in comics}
-        dlg = MetadataDialog(comics, comic_tags=comic_tags, parent=self)
-        if dlg.exec():
-            changes = dlg.get_changes()
-            if changes:
-                tags = changes.pop("tags", None)
-                is_manga = changes.pop("is_manga", None)
-                if changes:
-                    for comic in comics:
-                        self._library.update_metadata(comic.id, **changes)
-                if tags is not None:
-                    for comic in comics:
-                        self._library.set_tags_for_comic(comic.id, tags)
-                if is_manga is not None:
-                    for comic in comics:
-                        self._library.set_is_manga(comic.id, is_manga)
-                self._clear_selection()
-                self._nav_transition(self._repopulate)
-
-    def _group_as_series(self, comic_ids: list[int]):
-        from PyQt6.QtWidgets import QInputDialog
-        name, ok = QInputDialog.getText(
-            self,
-            "Link as Reading Series",
-            "Series name (issues stay as separate tiles; you'll be offered the "
-            "next one when you finish each issue):",
-        )
-        if ok and name.strip():
-            self._library.group_comics_as_series(comic_ids, name.strip())
-            self._clear_selection()
-            self._apply_sort("chapter", "asc")
-            self._persist_sort()
-            self._nav_transition(self._repopulate)
-            n = len(comic_ids)
-            self.window().statusBar().showMessage(
-                f"Linked {n} comic{'s' if n != 1 else ''} as “{name.strip()}”",
-                4000,
-            )
-
-    def _set_chapter_order(self, comic_ids: list[int]):
-        if len(comic_ids) < 2:
-            return
-        self._library.set_comics_chapter_order(comic_ids)
-        self._clear_selection()
-        self._apply_sort("chapter", "asc")
-        self._persist_sort()
-        self._repopulate()
-        n = len(comic_ids)
-        self.window().statusBar().showMessage(
-            f"Set {n} comic{'s' if n != 1 else ''} to chapter order",
-            4000,
-        )
-
     def _apply_sort(self, sort_by: str, order: str):
         self._sort_by = sort_by
         self._sort_order = order
@@ -5063,33 +4511,6 @@ class BookshelfView(QWidget):
                     self._header.set_sort_index(idx)
                     break
             self._header.set_custom_sort_label("", active=False)
-
-    def _scan_series_in_folder(self, folder_path: str) -> None:
-        linked = self._library.scan_series_in_folder(folder_path)
-        self._nav_transition(self._repopulate)
-        if linked:
-            self.window().statusBar().showMessage(
-                f"Linked {linked} comic{'s' if linked != 1 else ''} into series",
-                4000,
-            )
-        else:
-            self.window().statusBar().showMessage(
-                "No new series links found in this folder",
-                4000,
-            )
-
-    def _remove_series_link(self, folder_path: str, series_name: str) -> None:
-        """Clear series metadata — stops continue-to-next at end of issue."""
-        comics = self._library.get_comics_in_series(folder_path, series_name)
-        for c in comics:
-            self._library.update_metadata(c.id, series=None)
-        self._nav_transition(self._repopulate)
-
-    def _remove_comics_from_series(self, comic_ids: list[int]) -> None:
-        for cid in comic_ids:
-            self._library.update_metadata(cid, series=None)
-        self._clear_selection()
-        self._nav_transition(self._repopulate)
 
     # ----- Per-view bookshelf backgrounds -----
 
@@ -5363,18 +4784,6 @@ class BookshelfView(QWidget):
         if parts[0] == "shelf" and len(parts) == 4 and parts[2] == "folder":
             return f"shelf:{parts[1]}+folder:{parts[3]}"
         return json.dumps(parts, separators=(",", ":"))
-
-    def _background_noun(self, parts: list) -> str:
-        """The word used in menu labels, e.g. 'Set as <noun> background'."""
-        if "folder" in parts:
-            return "folder"
-        return {
-            "library": "library",
-            "shelf": "shelf",
-            "currently_reading": "currently reading",
-            "bookmarks": "bookmarks",
-            "hidden": "hidden",
-        }.get(parts[0], "view")
 
     def _scope_label(self, parts: list) -> str:
         if parts[0] == "library":
