@@ -512,6 +512,14 @@ class WebtoonViewer(QScrollArea):
         finally:
             self._content.setUpdatesEnabled(True)
 
+    def reload(self, indices) -> None:
+        """Read these pages again. The old picture stays until the new one is there."""
+        if self._loading & set(indices):
+            self._abort_loader()
+            self._loader_gen += 1
+        self._loaded -= set(indices)
+        self._load_visible()
+
     def _abort_loader(self) -> None:
         if self._loader and self._loader.isRunning():
             self._loader.abort()

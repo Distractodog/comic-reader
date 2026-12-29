@@ -90,6 +90,107 @@ class Translate(unittest.TestCase):
         self.lib.remove_comic(english.id)
         base.LibraryScanner(self.lib, folder=base.COMICS).run()
 
+    def translated(self, job, index, names=("[x] 0.png", "[x] 1.png", "[x] 2.png"), colour=(250, 0, 0)):
+        """What Manga Drop leaves for a page that is done."""
+        folder = self.places[0].parent / "live" / job["name"]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "pages.json").write_text(json.dumps(names))
+        base.Image.new("RGB", (200, 300), colour).save(folder / f"{index}.png")
+        (folder / f"{index}.png").rename(folder / f"{index}.page")
+        self.places[1].joinpath("_status.txt").write_text(
+            f"Current: {job['name']} \u2014 page {index + 2}/3: x\nQueue: 1\n", encoding="utf-8")
+        self.t.check()
+
+    def red(self):
+        pixel = self.window.viewer._source_pixmap.toImage().pixelColor(5, 5)
+        return pixel.red() > 200 and pixel.green() < 60
+
+    def test_read_while_it_translates(self):
+        w = self.window
+        w._open_comic_from_bookshelf(self.comic.file_path)
+        base.spin(1)
+        if w._webtoon_mode:
+            w._toggle_webtoon()
+        if w._spread_mode:
+            w._toggle_spread()
+        w._translate_current()
+        base.spin(0.6)
+        job = self.t.jobs[0]
+        self.assertFalse(self.red())
+        w.viewer.zoom_in()
+        w.viewer.zoom_in()
+        base.spin(1)
+        w.viewer.verticalScrollBar().setValue(40)
+        zoom, at = w.viewer._zoom_factor, w.viewer.verticalScrollBar().value()
+        self.assertEqual(at, 40)
+        self.translated(job, 0)
+        base.spin(0.6)
+        self.assertTrue(self.red(), "the page on screen turned English")
+        self.assertEqual((w.viewer._zoom_factor, w.viewer.verticalScrollBar().value()), (zoom, at))
+        w._current_page = 1
+        w._show_current_page()
+        base.spin(0.5)
+        self.assertFalse(self.red(), "not done yet")
+        self.translated(job, 1)
+        base.spin(0.6)
+        self.assertTrue(self.red())
+        w._toggle_webtoon()
+        base.spin(0.8)
+        w._webtoon_viewer._scroll_to(2)
+        base.spin(0.6)
+        self.assertLess(w._webtoon_viewer._originals[2].pixelColor(5, 5).red(), 200)
+        self.translated(job, 2)
+        base.spin(0.8)
+        self.assertGreater(w._webtoon_viewer._originals[2].pixelColor(5, 5).red(), 200)
+        w._toggle_webtoon()
+        base.spin(0.4)
+        # Finished: Manga Drop's folder goes, and the pages come from the new comic.
+        with zipfile.ZipFile(self.places[0] / job["name"]) as z:
+            names = z.namelist()
+        red = Path(self.places[0].parent, "r.png")
+        base.Image.new("RGB", (200, 300), (250, 0, 0)).save(red)
+        with zipfile.ZipFile(self.places[0] / job["name"], "w") as z:
+            for n in names:
+                z.write(red, n)
+        self.finish(job)
+        self.assertEqual(job["state"], "ready", job)
+        shutil.rmtree(self.places[0].parent / "live")
+        w._cache.clear()
+        w._current_page = 1
+        w._show_current_page()
+        base.spin(0.5)
+        self.assertTrue(self.red())
+        w._back_to_library()
+        self.assertEqual(self.lib.get_comic_by_id(job["english"]).current_page, 1)
+        # The original itself is as it was.
+        w._open_comic_from_bookshelf(self.comic.file_path)
+        base.spin(1)
+        self.assertFalse(self.red())
+        w._back_to_library()
+        self.lib.remove_comic(job["english"])
+        os.remove(job["file"])
+        self.t.forget(job)
+
+    def test_open_from_the_bar_and_a_repacked_comic(self):
+        from PyQt6.QtWidgets import QPushButton
+        self.t.start([self.comic.id])
+        base.spin(0.6)
+        job = self.t.jobs[0]
+        self.translated(job, 0, ("0001.png", "0002.png", "0003.png"))
+        base.spin(0.3)
+        buttons = self.shelf._translate_bar.findChildren(QPushButton)
+        next(b for b in buttons if b.text() == "Read now").click()
+        base.spin(1.2)
+        self.assertEqual(self.window._current_comic_id, self.comic.id)
+        self.assertEqual(self.window._reader.live.done, {0})
+        self.window._current_page = 0
+        self.window._show_current_page()
+        base.spin(0.5)
+        self.assertTrue(self.red())
+        self.window._back_to_library()
+        job["page"] = 0
+        self.t.cancel(job)
+
     def test_failed_partial_cancel_and_restart(self):
         ids = [c.id for c in self.lib.get_all_comics() if "Alpha" in c.file_path and "English" not in c.file_path]
         self.t.start(ids)
@@ -121,7 +222,7 @@ class Translate(unittest.TestCase):
 
 
 class Page(Translate):
-    test_whole_way = test_failed_partial_cancel_and_restart = test_not_offered_without_manga_drop = None
+    test_whole_way = test_read_while_it_translates = test_open_from_the_bar_and_a_repacked_comic = test_failed_partial_cancel_and_restart = test_not_offered_without_manga_drop = None
 
     def test_queue_page(self):
         from PyQt6.QtWidgets import QLabel, QPushButton

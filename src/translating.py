@@ -129,6 +129,56 @@ def _free(folder: Path, stem: str, *others: Path) -> Path:
     return folder / name
 
 
+class LivePages:
+    """The English pages that are done, for a comic that is read while it is translated.
+    First from Manga Drop's folder, later from the finished comic."""
+
+    def __init__(self, name: str, reader):
+        self._folder = _home() / "live" / name
+        self._names = list(reader.pages)
+        self._at: dict[int, int] = {}       # page of the reader -> Manga Drop's number for it
+        self.done: frozenset[int] = frozenset()
+        self.comic: int | None = None       # the finished English comic
+        self._file = ""
+
+    def finished(self, comic_id: int, file: str) -> None:
+        self.comic, self._file = comic_id, file
+
+    def refresh(self) -> set[int]:
+        """Look for new pages, and return them."""
+        try:
+            if not self._at:
+                names = json.loads((self._folder / "pages.json").read_text(encoding="utf-8"))
+                if len(names) != len(self._names):
+                    return set()
+                # A comic that had to be repacked has other names, in the same order.
+                places = {n: i for i, n in enumerate(names)}
+                same = set(names) == set(self._names)
+                self._at = {i: places[n] if same else i for i, n in enumerate(self._names)}
+            there = {p.stem for p in self._folder.glob("*.page")}
+        except (OSError, ValueError, TypeError):
+            return set()
+        new = {i for i, n in self._at.items() if str(n) in there} - self.done
+        self.done |= new
+        return new
+
+    def page(self, index: int) -> bytes | None:
+        if index not in self.done:
+            return None
+        try:
+            return (self._folder / f"{self._at[index]}.page").read_bytes()
+        except OSError:
+            pass
+        try:
+            # Opened for each page, so the file is never held back from being moved or deleted.
+            with zipfile.ZipFile(on_disk(self._file)) as z:
+                names = sorted((n for n in z.namelist() if n.lower().endswith(PICTURES)), key=natural_key)
+                own = str(self._names[index])
+                return z.read(own if own in names else names[index])
+        except (OSError, KeyError, IndexError, ValueError, zipfile.BadZipFile):
+            return None
+
+
 class Translator(QObject):
     """The comics being translated. Kept in a file, so closing the app is fine."""
 
@@ -389,6 +439,8 @@ class Translator(QObject):
                     self._library.set_favorites([new], True)
                 for shelf in self._library.get_shelves_for_comic(old.id):
                     self._library.add_comic_to_shelf(new, shelf.id)
+                if job.get("live"):     # read while it was translated: go on from there
+                    self._library.update_progress(new, old.current_page, old.current_page_fraction)
             job.update(state="ready", english=new, file=str(target), partial=found["partial"])
             self._save()
             self.library_changed.emit()
@@ -568,6 +620,10 @@ class _Rows(QWidget):
                     _button("Close", lambda: t.forget(job))]
         if job["state"] == "waiting" and not job.get("page"):
             return [_button("Cancel", lambda: t.cancel(job))]
+        if job.get("page", 0) > 1:
+            read = _button("Read now", lambda: self.read_requested.emit(job["source"]))
+            read.setToolTip("Pages turn English as they are done")
+            return [read]
         return []
 
     def _all_buttons(self, ready: list[dict]) -> list[QPushButton]:
@@ -669,6 +725,8 @@ class TranslateBar(_Rows):
                 row.addWidget(_button("Start it", t.wake, True))
                 if todo[0]["job"]:
                     row.addWidget(_button("Cancel", lambda job=todo[0]["job"]: t.cancel(job)))
+            if what is None and not asleep and todo and todo[0]["job"] and todo[0]["page"] > 1:
+                row.addWidget(self._buttons(todo[0]["job"])[0])
             if what is None or isinstance(what, list):
                 row.addWidget(_button("Show all", self.queue_requested.emit))
             if at == 0:

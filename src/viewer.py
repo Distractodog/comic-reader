@@ -395,6 +395,17 @@ class ComicViewer(QGraphicsView):
         if old_slide is not None:
             self._run_slide(old_slide, self._slide_pixmap(self._pixmap_item.pixmap()), direction)
 
+    def swap_pixmap(self, pixmap: QPixmap) -> None:
+        """The same page in another version: zoom and place stay as they are."""
+        across, down = self.horizontalScrollBar(), self.verticalScrollBar()
+        at = across.value(), down.value()
+        self._source_pixmap = pixmap
+        self._display_key = None
+        self._apply_display_pixmap()
+        self._apply_fit()
+        across.setValue(at[0])
+        down.setValue(at[1])
+
     def _apply_display_pixmap(self):
         """Put a viewport-sized pixmap in the scene for fit modes (cheap to paint),
         or the full-resolution source when zoomed. Skips work when nothing changed."""
@@ -1253,6 +1264,11 @@ class ThumbnailStrip(QScrollArea):
         if 0 <= index < len(self._cells):
             self._cells[index].setPixmap(QPixmap.fromImage(image))
             self._loaded.add(index)
+
+    def reload(self, indices) -> None:
+        self._loaded -= set(indices)
+        if self._reader and self.isVisible():
+            self._load_timer.start()
 
     def _stop_loader(self) -> None:
         if self._loader and self._loader.isRunning():

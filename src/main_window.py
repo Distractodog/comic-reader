@@ -589,7 +589,7 @@ from keybindings import ACTIONS, KeybindingManager
 import library as library_module
 import preloader as preloader_module
 from library import Library, ReadingSettings, Shelf, comic_name
-from translating import can_translate
+from translating import LivePages, can_translate
 from library_scanner import SCANNABLE_EXTENSIONS, CoverMender, LibraryRefresher, LibraryScanner
 from long_paths import on_disk
 from preloader import decode, decode_page, page_size, PageCache, PagePreloader
@@ -1109,6 +1109,8 @@ class MainWindow(QMainWindow):
         self._key_at = self._stepped_at = 0.0
         self._late = QTimer(self, interval=8)   # shows a page as soon as it is decoded
         self._late.timeout.connect(self._show_late)
+        self._live_wait = QTimer(self, interval=30)     # the page on screen was translated
+        self._live_wait.timeout.connect(self._show_live)
         self._webtoon_mode: bool = False
         self._is_manga: bool = False
         # 100 / 80 / 60 / 50 / 40 / 30 — persisted globally so it survives restart.
@@ -1420,6 +1422,41 @@ class MainWindow(QMainWindow):
             if job and job.get("page"):
                 progress = f" {round(100 * (job['page'] - 1) / job['of'])}%"
         self._reader_bar.set_translate(state, progress)
+        self._sync_live_pages()
+
+    def _sync_live_pages(self) -> None:
+        """Show the English pages that are done in the comic that is being read."""
+        if self._current_comic_id is None or not self._reader or self._ebook_mode:
+            return
+        translator, reader = self._bookshelf.translator, self._reader
+        job = translator.job_for(self._current_comic_id)
+        if reader.live is None:
+            if not job or job["state"] not in ("waiting", "fetching"):
+                return
+            reader.live = LivePages(job["name"], reader)
+        elif job and job["state"] == "ready" and reader.live.comic is None:
+            reader.live.finished(job["english"], job["file"])
+        new = reader.live.refresh()
+        if not new:
+            return
+        if job:
+            job["live"] = True
+        self._cache.drop(new)
+        self._thumb_strip.reload(new)
+        if self._stack.currentIndex() == 2:
+            self._webtoon_viewer.reload(new)
+        elif self._stack.currentIndex() == 1 and new & set(self._pages_wanted()) and not self._late.isActive():
+            self._live_wait.start()
+        if self._preloader:
+            self._preloader.set_center(self._current_page)
+
+    def _show_live(self) -> None:
+        """The page on screen, in English, once it is decoded."""
+        if not self._reader or self._stack.currentIndex() != 1 or self._late.isActive():
+            self._live_wait.stop()      # another page is coming, and that is read afresh
+        elif self._pages_ready():
+            self._live_wait.stop()
+            self._show_pages(None)
 
     def _sync_tags_button(self) -> None:
         """The button says how far the reading is, while it is going on."""
@@ -2632,7 +2669,10 @@ class MainWindow(QMainWindow):
             self._cache.clear()
             # Seed with the page(s) the open worker already decoded off-thread,
             # so showing the first page below is instant.
+            english = self._reader.live.done if self._reader.live else ()
             for idx, img in (images or {}).items():
+                if idx in english:
+                    continue
                 self._cache.put(idx, img)
             self._preloader = PagePreloader(
                 self._reader, self._cache, radius=prefs.get_int(prefs.PRELOAD)
@@ -2836,7 +2876,8 @@ class MainWindow(QMainWindow):
             self._late.stop()
             self._show_pages(self._late_direction)
 
-    def _show_pages(self, direction: int) -> None:
+    def _show_pages(self, direction: int | None) -> None:
+        """No direction: the page on screen has changed itself."""
         try:
             images = []
             for page in self._pages_wanted():
@@ -2857,7 +2898,10 @@ class MainWindow(QMainWindow):
                     *images, self._is_manga, prefs.get_bool(prefs.STACK_PAGES), self._page_ground())
             else:
                 pixmap = QPixmap.fromImage(images[0])
-            self.viewer.set_image_pixmap(pixmap, direction)
+            if direction is None:
+                self.viewer.swap_pixmap(pixmap)
+            else:
+                self.viewer.set_image_pixmap(pixmap, direction)
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Could not load page:\n{e}")
         self._sync_page_position()
@@ -3127,6 +3171,9 @@ class MainWindow(QMainWindow):
         if self._current_comic_id is not None:
             page, fraction = self._effective_progress_anchor()
             self._library.update_progress(self._current_comic_id, page, fraction)
+            live = getattr(self._reader, "live", None)
+            if live is not None and live.comic is not None and live.comic != self._current_comic_id:
+                self._library.update_progress(live.comic, page, fraction)
             self._persist_reading_settings()
             self._record_reading_session()
 

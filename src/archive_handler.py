@@ -141,12 +141,15 @@ class ComicReader(ABC):
         self.file_path = file_path
         self.pages: list = []
         self._lock = threading.Lock()
+        self.live = None    # translating.LivePages, while an English copy is being made
 
     def page_count(self) -> int:
         return len(self.pages)
 
     def get_page_bytes(self, index: int) -> bytes:
         """Return raw image bytes for the page at the given index (thread-safe)."""
+        if self.live is not None and (english := self.live.page(index)):
+            return english
         with self._lock:
             return self._read_page(index)
 

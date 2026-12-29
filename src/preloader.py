@@ -131,6 +131,13 @@ class PageCache:
             while len(self._data) > self._max:
                 self._data.popitem(last=False)
 
+    def drop(self, indices) -> None:
+        """Forget pages that have changed."""
+        with self._lock:
+            for index in indices:
+                self._data.pop(index, None)
+                self.broken.discard(index)
+
     def clear(self) -> None:
         with self._lock:
             self._data.clear()
@@ -177,12 +184,15 @@ class PagePreloader(QThread):
                         break  # center moved — restart priority order
                 idx = center + offset
                 if 0 <= idx < page_count and not self._cache.ready(idx):
+                    english = self._in_english(idx)
                     try:
                         data = self._reader.get_page_bytes(idx)
                         img = decode_page(data)
                     except Exception:
                         img = QImage()
                     did_work = True
+                    if english != self._in_english(idx):
+                        continue        # its translation came in just now: read it again
                     if img.isNull():
                         self._cache.broken.add(idx)
                     else:
@@ -193,6 +203,10 @@ class PagePreloader(QThread):
                     self._learn_sizes(page_count)
                 else:
                     self._moved.wait(0.2)
+
+    def _in_english(self, index: int) -> bool:
+        live = getattr(self._reader, "live", None)
+        return live is not None and index in live.done
 
     def _learn_sizes(self, page_count: int) -> None:
         """Find the wide pages of the whole comic, so pages pair up the same way
