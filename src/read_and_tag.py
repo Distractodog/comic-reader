@@ -86,7 +86,7 @@ class Tagger(QObject):
             if comic is None:
                 continue
             if how and how["state"] == "done":
-                if how["unsent"] and how["tags"]:       # the helper could not hand them over, so take them from here
+                if how["tags"]:         # the helper leaves out tags taken off by hand before, but now they were asked for
                     self._library.add_tags_to_comics([comic_id], how["tags"])
                 done.append((comic, how["tags"]))
                 new = True

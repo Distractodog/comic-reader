@@ -50,9 +50,9 @@ class ReadAndTag(unittest.TestCase):
         self.assertIn(("/tags/these", {"comics": [comic.file_path]}), self.sent)
         self.assertEqual(self.shelf._comic_tiles[comic.id]._note, "Reading, page 2 of 3")
         self.assertNotIn("Read and tag", self.menu(comic.id))       # it is under way
-        self.asked[comic.file_path] = {"state": "done", "tags": ["Horror", "School"], "unsent": "no connection"}
+        self.asked[comic.file_path] = {"state": "done", "tags": ["Horror", "School"], "unsent": ""}
         base.spin(0.3)
-        self.assertEqual(self.lib.get_tags_for_comic(comic.id), ["Horror", "School"])     # not lost when it cannot be sent
+        self.assertEqual(self.lib.get_tags_for_comic(comic.id), ["Horror", "School"])     # also when the helper thinks it has them already
         self.assertEqual(self.shelf._comic_tiles[comic.id]._note, "")
         self.assertTrue(self.said[-1].endswith(": Horror, School"))
         self.assertFalse(self.shelf._translate_bar.isHidden())
