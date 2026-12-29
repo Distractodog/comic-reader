@@ -1,5 +1,6 @@
 """What the page can do with tags: the list, reading comics, correcting tags, and tags in file names."""
 from collections import Counter
+import os
 import shutil
 import time
 
@@ -37,7 +38,7 @@ class Tagging:
             item.read = status == 'tagged'
 
     def progress(self):
-        return {**(self.job.state() if self.job else {'running': False}), 'problem': self.problem}
+        return {**(self.job.state() if self.job else {'running': False}), 'asked': self.job.asked_state() if self.job else {}, 'problem': self.problem}
 
     def tag_list(self, **more):
         return {'text': self.list.text(), 'count': len(self.list.tags), 'stars': sum(t.star for t in self.list.tags), 'undo': self.list.can_undo(),
@@ -70,6 +71,13 @@ class Tagging:
             raise ValueError(self.problem.rstrip('.'))
         if action == 'folders':
             return self._folders(items)
+        if action == 'these':                # comics picked in Dokusha, by their place on the disk
+            here = {os.path.normcase(i.path): i for i in items}
+            found = [(name, here[at]) for name in map(str, sent['comics']) if (at := os.path.normcase(name)) in here]
+            self.job.ask(found)
+            for name in {str(c) for c in sent['comics']} - {name for name, _ in found}:
+                self.job.answers[name] = {'state': 'failed', 'why': 'It is not in the folders Dokusha reads'}
+            return self.progress()
         if action in ('read', 'names'):
             wanted = set(sent['folders'])
             items = [i for i in items if i.where in wanted]
@@ -84,7 +92,7 @@ class Tagging:
             self.job.start(items, bool(sent.get('retag')))
             return self.progress()
         if action == 'stop':
-            self.job.stop = True
+            self.job.halt()
             return self.progress()
         if action == 'names':
             return self._new_names(items, bool(sent.get('remove')))

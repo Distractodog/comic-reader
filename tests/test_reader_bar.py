@@ -108,7 +108,7 @@ class ReaderBar(unittest.TestCase):
             shelf._toggle_selection_mode()
             shelf._select_all(True)
             shelf._on_comic_context_menu(comic, 0, 0)
-        optional = {"Translate to English", "Translate to English (2 selected)", "Use as cover for"}
+        optional = {"Read and tag", "Read and tag (2 selected)", "Translate to English", "Translate to English (2 selected)", "Use as cover for"}
         one, whole, two = ([t for t in texts if t not in optional] for texts in seen)
         self.assertEqual(one, ["Mark as read", "Mark as unread", "Add to favorites", "Tags…", "Set as background",
                                "Set as folder cover", "Change cover", "Remove from library…", "Delete from disk…"])

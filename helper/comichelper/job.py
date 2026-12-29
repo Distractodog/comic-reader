@@ -96,6 +96,11 @@ def _title(item):
 class Job:
     def __init__(self, store, taglist):
         self.after = None          # called when a run ends
+        self.each = lambda: ''     # called when a comic is finished; gives back what went wrong, if anything
+        self.asked = []            # (id, comic) wanted one by one, before the rest
+        self.answers = {}          # {id: what became of it}
+        self.at = None             # the id being read now
+        self.page = 0
         self.store, self.taglist = store, taglist
         self.lock = threading.Lock()
         self.running = self.stop = False
@@ -120,6 +125,40 @@ class Job:
             self._reset(len(items))
             self.running, self.stop = True, False
         threading.Thread(target=self._run, args=(items, retag), daemon=True).start()
+
+    def ask(self, wanted):
+        """Read and tag these (id, comic) next, also while others are being read. One read before is tagged afresh from its saved text."""
+        if not self.taglist.tags:
+            raise ValueError('Add some tags to the list first')
+        with self.lock:
+            busy = {self.at, *(name for name, _ in self.asked)}
+            new = [(name, item) for name, item in wanted if name not in busy]
+            for name, _ in new:
+                self.answers.pop(name, None)
+            self.asked += new
+            if self.running or not new:
+                return
+            self._reset(0)
+            self.running, self.stop = True, False
+        threading.Thread(target=self._run, args=([], False), daemon=True).start()
+
+    def halt(self):
+        with self.lock:
+            self.stop = True
+            self._give_up('It was stopped')
+
+    def _give_up(self, why):
+        for name, _ in self.asked:
+            self.answers[name] = {'state': 'failed', 'why': why}
+        self.asked = []
+
+    def asked_state(self):
+        """{id: how far it is} for the comics asked for one by one."""
+        with self.lock:
+            found = {**self.answers, **{name: {'state': 'waiting'} for name, _ in self.asked}}
+            if self.at is not None:
+                found[self.at] = {'state': 'reading', 'page': self.page}
+            return found
 
     def state(self):
         return {'running': self.running, 'done': self.done, 'total': self.total, 'now': self.now, 'left_minutes': self._left(),
@@ -150,10 +189,23 @@ class Job:
                 self.spent[step][i] += value
 
     def _run(self, items, retag):
+        _awake(True)
+        while True:
+            self._round(items, retag)
+            with self.lock:
+                if not self.asked:
+                    self.running = False
+                    break
+                items, self.stop = [], False       # asked for just as the last round ended
+        _awake(False)
+        if self.after:
+            self.after()
+
+    def _round(self, items, retag):
         try:
-            _awake(True)
             self.now = 'Looking through your comics'
-            for key, (same, item) in self._plan(items, retag).items():
+            for key, (same, item) in (self._plan(items, retag) if items else {}).items():
+                self._serve()
                 if self.stop:
                     return
                 self.now = item.path.name
@@ -161,10 +213,12 @@ class Job:
                     if not self._one(key, item):
                         return
                     self._finish(same)
+                    self.each()
                     self.row = '', 0
                 except _Failed as error:
                     self._fail(item, str(error), error.everywhere)
                 self.todo.pop(key, None)
+            self._serve()
         except _Halt as halt:
             self.error = str(halt)
         except Exception as error:
@@ -175,10 +229,47 @@ class Job:
             except ValueError:
                 pass
             self.now, self.tools = '', None        # frees their memory
-            _awake(False)
-            self.running = False
-            if self.after:
-                self.after()
+            if self.error:
+                with self.lock:
+                    self._give_up(self.error)
+
+    def _serve(self):
+        """The comics somebody is waiting for."""
+        while not self.stop:
+            with self.lock:
+                if not self.asked:
+                    return
+                name, item = self.asked.pop(0)
+                self.at, self.page = name, 0
+            answer = {'state': 'failed', 'why': 'It was stopped'}
+            try:
+                self.now = item.path.name
+                self.total += 1
+                self.folders.setdefault(item.where, [0, 0])[1] += 1
+                try:
+                    key = self.store.key(item.path)
+                    again = self.store.status(key) == 'tagged'
+                    if again:
+                        self.store.tag_again([key])
+                except ValueError as error:
+                    raise _Failed(str(error), False) from error
+                self.todo[key] = {'tag'} if self.store.status(key) else {'read', 'tag'}, item.pages
+                done = self._one(key, item)
+                self.todo.pop(key, None)
+                if done:
+                    self._finish([item])
+                    self.row = '', 0
+                    _, tags = self.store.known([item], self.taglist)[item.path]
+                    answer = {'state': 'done', 'tags': list(tags), 'unsent': self.each()}
+            except _Failed as error:
+                answer['why'] = str(error)
+                self._fail(item, str(error), error.everywhere)
+            except Exception as error:
+                answer['why'] = str(error)
+                raise
+            finally:
+                with self.lock:
+                    self.answers[name], self.at = answer, None
 
     def _finish(self, items):
         self.done += len(items)
@@ -313,6 +404,7 @@ class Job:
         for n, image in pages(item.path):
             if self.stop:
                 return None
+            self.page = n
             texts[n] = reader.read(image)
             sample.add(n, image)
             self._time('read', began, 1)

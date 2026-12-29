@@ -431,6 +431,12 @@ class _ReaderBar(QWidget):
         self._translate_btn.set_words(f"Translating{progress}" if state == "busy" else "Translate")
         self._words_if_they_fit()
 
+    def set_tags(self, progress: str, words: str = "Tags") -> None:
+        self._tags_btn.set_on(bool(progress))
+        self._tags_btn.set_words(progress or words)
+        self._tags_btn.setToolTip("Tags")
+        self._words_if_they_fit()
+
     def apply_theme(self, c: dict):
         self.setStyleSheet("#ReaderBar { background: #000000; border: none; }")
         self.update()
@@ -1308,6 +1314,12 @@ class MainWindow(QMainWindow):
         self._bookshelf.export_shelf_requested.connect(self.export_shelf)
         self._bookshelf.folder_rescan_requested.connect(self.rescan_folder)
         self._bookshelf.translator.changed.connect(self._sync_translate_button)
+        self._bookshelf.tagger.changed.connect(self._sync_tags_button)
+        self._bookshelf.tagger.finished.connect(self._show_tagged)
+        self._tagged_off = QTimer(self)
+        self._tagged_off.setSingleShot(True)
+        self._tagged_off.setInterval(8000)
+        self._tagged_off.timeout.connect(self._sync_tags_button)
         self._sidebar._btn_translations.setVisible(self._bookshelf.translator.available)
         for button in (self._sidebar._btn_ask, self._sidebar._btn_organize):
             button.setVisible(self._bookshelf.helper.available)
@@ -1408,6 +1420,17 @@ class MainWindow(QMainWindow):
             if job and job.get("page"):
                 progress = f" {round(100 * (job['page'] - 1) / job['of'])}%"
         self._reader_bar.set_translate(state, progress)
+
+    def _sync_tags_button(self) -> None:
+        """The button says how far the reading is, while it is going on."""
+        self._reader_bar.set_tags(self._bookshelf.tagger.short(self._current_comic_id) if self._current_comic_id is not None else "")
+
+    def _show_tagged(self, comic_id: int, words: str, full: str) -> None:
+        """What came of it, on the button for a moment."""
+        if comic_id == self._current_comic_id:
+            self._reader_bar.set_tags("", words)
+            self._reader_bar._tags_btn.setToolTip(full)
+            self._tagged_off.start()
 
     def _translate_current(self) -> None:
         if self._current_comic_id is not None:
@@ -1948,6 +1971,9 @@ class MainWindow(QMainWindow):
         note_text = "Edit note" if note else "Add note"
         note_act = menu.addAction(note_text)
         note_act.triggered.connect(self._edit_page_note)
+        comic = self._library.get_comic_by_id(self._current_comic_id) if self._current_comic_id is not None else None
+        if comic and self._bookshelf.tagger.can(comic):
+            menu.addAction("Read and tag").triggered.connect(lambda: self._bookshelf.read_and_tag([comic.id]))
 
 
         if not self._webtoon_mode:
@@ -2552,6 +2578,7 @@ class MainWindow(QMainWindow):
         if comic is not None:
             self._current_comic_id = comic.id
             self._reader_bar._tags_btn.show()
+            self._sync_tags_button()
             if self._opening_target_page is not None:
                 limit = max(0, self._reader.page_count() - 1)
                 self._current_page = max(0, min(self._opening_target_page, limit))
@@ -2714,6 +2741,7 @@ class MainWindow(QMainWindow):
                 start_at_top = self._ask_completed_comic_open(title)
             self._current_comic_id = comic.id
             self._reader_bar._tags_btn.show()
+            self._sync_tags_button()
             start_chapter = (
                 0
                 if start_at_top

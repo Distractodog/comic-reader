@@ -38,6 +38,7 @@ class Library:
         self.dokusha = dokusha.Dokusha(SETTINGS.parent)
         if self.tagging.job:
             self.tagging.job.after = self.job_done
+            self.tagging.job.each = self.job_done
         self.pages = pages.Pages(SETTINGS.with_name('pages.json'))
         threading.Thread(target=self.first_scan, daemon=True).start()     # a big library must not hold up the window
 
@@ -101,10 +102,14 @@ class Library:
         return self.dokusha.sync(items)
 
     def job_done(self):
+        """Gives back why the tags are not in Dokusha, or nothing when they are."""
+        if not self.dokusha.installed:
+            return 'Dokusha is not installed on this computer'
         try:
             self.send_tags()
-        except (ValueError, OSError):
-            pass                       # the button on the page says what is wrong
+        except (ValueError, OSError, KeyError) as error:
+            return str(error) or type(error).__name__       # the button on the page says it too
+        return ''
 
     def set_folders(self, folders):
         SETTINGS.write_text(json.dumps({'folders': folders}, indent=2, ensure_ascii=False), encoding='utf-8')
@@ -233,6 +238,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 finally:
                     library.scan()
         with library.lock:
+            if action == 'these' and not {os.path.normcase(str(c)) for c in sent['comics']} <= {os.path.normcase(i.path) for i in library.items()}:
+                library.scan()               # added since the last look
             library.with_pages()
             items = library.items()
         result = work.act(action, sent, items)

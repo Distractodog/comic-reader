@@ -318,6 +318,47 @@ time.sleep(20)'''
         with self.assertRaises(ValueError):
             self.job.start([])
 
+    def test_asked_for_one_by_one(self):
+        sent, items = [], [comic(self.root, f'{n}.cbz') for n in range(4)]
+        self.job.each = lambda: sent.append(len(self.fakes.asked)) or ''
+        wanted = comic(self.root, 'Wanted.cbz')
+
+        def page(text):
+            if text == '0.cbz page 1':
+                self.job.ask([('w', wanted), ('3', items[3])])
+                self.job.ask([('w', wanted)])                       # twice changes nothing
+                self.assertEqual(self.job.asked_state()['w'], {'state': 'waiting'})
+            if text == 'Wanted.cbz page 2':
+                self.assertEqual(self.job.asked_state()['w'], {'state': 'reading', 'page': 2})
+        self.fakes.on_page = page
+        state = self.run_job(items)
+        self.assertEqual([a[1] for a in self.fakes.asked], ['f 0', 'Wanted', 'f 3', 'f 1', 'f 2'])      # before the rest
+        self.assertEqual((state['done'], state['total'], state['error']), (6, 6, ''))
+        self.assertEqual(sent[:5], [1, 2, 3, 4, 5])                 # handed over after every comic
+        self.assertEqual(self.job.asked_state()['w'], {'state': 'done', 'tags': ['horror', 'school'], 'unsent': ''})
+        self.fakes.read.clear()
+        self.job.ask([('w', wanted)])                               # again: tagged afresh, not read again
+        self.wait()
+        self.assertEqual((self.fakes.read, self.fakes.asked[-1][:2]), ([], ('all', 'Wanted')))
+
+    def test_asked_for_and_not_possible(self):
+        self.job.ask([('gone', lib.Item(self.root / 'f' / 'x.cbz', self.root, 'f', 'x', pages=3)), ('ok', comic(self.root, 'ok.cbz'))])
+        self.wait()
+        now = self.job.asked_state()
+        self.assertEqual((now['gone']['state'], now['ok']['state']), ('failed', 'done'))
+        self.assertTrue(now['gone']['why'])
+        self.fakes.on_page = lambda text: self.job.halt()
+        self.job.ask([('a', comic(self.root, 'a.cbz')), ('b', comic(self.root, 'b.cbz'))])
+        self.wait()
+        self.assertEqual({self.job.asked_state()[n]['why'] for n in 'ab'}, {'It was stopped'})
+        sys.modules['comichelper.reader'].ready = lambda: {'text': False, 'pictures': True, 'missing': ['text reader']}
+        self.job.ask([('c', comic(self.root, 'c.cbz')), ('d', comic(self.root, 'd.cbz'))])
+        self.wait()
+        self.assertTrue(all('text reader' in self.job.asked_state()[n]['why'] for n in 'cd'))
+        self.tags.set()
+        with self.assertRaisesRegex(ValueError, 'tags'):
+            self.job.ask([('ok', comic(self.root, 'ok.cbz'))])
+
     def test_time_left_goes_by_pages(self):
         self.job.running = True
         self.job.todo = {'a': ({'read', 'tag'}, 100), 'b': ({'tag'}, 50)}

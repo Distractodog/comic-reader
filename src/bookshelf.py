@@ -89,6 +89,7 @@ import prefs
 from archive_handler import open_comic
 from preloader import decode
 import themes
+from read_and_tag import Tagger
 from tags_view import ChipFlow, TagDialog, TagsPage
 from helper_client import Helper, tag_list
 from translating import TranslateBar, TranslationsPage, Translator, can_translate
@@ -1936,9 +1937,13 @@ class BookshelfView(QWidget):
         self._desk: QStackedWidget | None = None
         self._desk_pages: dict[str, QWidget] = {}
 
+        self.tagger = Tagger(self.helper, library, self)
         self.translator = Translator(library, self)
         self.translator.library_changed.connect(self._after_translation)
         self.translator.changed.connect(self._grid_statuses)
+        self.tagger.changed.connect(self._grid_statuses)
+        self.tagger.tagged.connect(self._after_translation)
+        self.tagger.said.connect(self.translator.say)
         self._translate_bar = TranslateBar(self.translator)
         self._translate_bar.read_requested.connect(self.comic_opened)
         self._translate_bar.drop_requested.connect(self._drop_originals)
@@ -3147,9 +3152,17 @@ class BookshelfView(QWidget):
         if not self.is_busy() and self._page in ("", "found"):
             self.refresh_in_place()
 
+    def read_and_tag(self, comic_ids: list[int]) -> None:
+        self.tagger.start([c for i in comic_ids if (c := self._library.get_comic_by_id(i))])
+        if self._selection_mode:
+            self._exit_selection_mode()
+
+    def _note_for(self, comic_id: int) -> str:
+        return self.tagger.short(comic_id) or self.translator.short(comic_id)
+
     def _grid_statuses(self) -> None:
         for comic_id, tile in self._comic_tiles.items():
-            tile.set_note(self.translator.short(comic_id))
+            tile.set_note(self._note_for(comic_id))
 
     def _drop_originals(self, jobs: list[dict]) -> None:
         self.comics_delete_requested.emit([j["comic"] for j in jobs])  # closes it in the reader
@@ -3943,7 +3956,7 @@ class BookshelfView(QWidget):
                 # Loose comic on the home grid — drag it onto a shelf to file it.
                 tile.set_file_drag_enabled(not reorder_ok)
             self._comic_tiles[item.id] = tile
-            tile.set_note(self.translator.short(item.id))
+            tile.set_note(self._note_for(item.id))
         tile.set_reorder_enabled(reorder_ok)
         if reorder_ok:
             tile.reorder_requested.connect(self._reorder_grid_items)
@@ -4051,6 +4064,9 @@ class BookshelfView(QWidget):
         self._add_reading_entries(menu, target_ids)
         menu.addSeparator()
         menu.addAction(f"Tags…{count}").triggered.connect(lambda: self._edit_tags(target_ids))
+        if readable := [c.id for c in comics if self.tagger.can(c)]:
+            menu.addAction("Read and tag" if n == 1 else f"Read and tag ({len(readable)} selected)").triggered.connect(
+                lambda: self.read_and_tag(readable))
         if n == 1 and self.helper.available and self._library.get_tags_for_comic(target_ids[0]):
             menu.addAction("Why these tags…").triggered.connect(lambda: self._explain_tags(target_ids[0]))
         if self.translator.available:
