@@ -70,7 +70,7 @@ class Translate(unittest.TestCase):
                 z.writestr(f"{i}.png", b"x")
         rows = self.t.queue()
         self.assertEqual([(r["pages"], r["page"], bool(r["job"])) for r in rows], [(3, 2, True), (10, 0, False)])
-        self.assertEqual([round(r["ends"]) for r in rows], [110, 660])
+        self.assertEqual([round(r["ends"]) for r in rows], [12, 72])
         self.finish(job)
         self.assertEqual(job["state"], "ready", job)
         english = self.lib.get_comic_by_id(job["english"])
@@ -235,7 +235,7 @@ class Page(Translate):
         ids = [c.id for c in self.lib.get_all_comics() if "Alpha" in c.file_path]
         self.t.start(ids)
         base.spin(0.6)
-        self.assertIn("To translate: 2 comics, 6 pages, about 6 min", words())
+        self.assertIn("To translate: 2 comics, 6 pages, about 1 min", words())
         self.assertIn("ready", words())
         self.assertTrue(self.shelf._translate_bar.isHidden())
         next(b for b in page()._body.findChildren(QPushButton) if b.text() == "Cancel").click()
@@ -341,6 +341,23 @@ class Page(Translate):
         self.assertEqual([translating._about(s) for s in (5, 1500, 3600, 7800)],
                          ["about 1 min", "about 25 min", "about 1 h", "about 2 h 10 min"])
         self.assertIn("tomorrow", translating._clock(86400))
+
+    def test_pace_of_the_comic_being_translated(self):
+        t = mock.Mock(_seen=[])
+        pace = lambda at, page, name="a": self.at(t, at, (name, page))
+        self.assertIsNone(pace(0, 7))
+        self.assertIsNone(pace(100, 8))
+        self.assertIsNone(pace(105, 9))
+        self.assertAlmostEqual(pace(115, 11), 5)
+        self.assertAlmostEqual(pace(180, 11), 20)       # stuck on a page
+        self.assertIsNone(pace(200, 1, "b"))            # the next comic
+        self.assertIsNone(self.at(t, 210, None))
+        self.assertEqual(t._seen, [])
+
+    @staticmethod
+    def at(t, seconds, now):
+        with mock.patch.object(translating.time, "monotonic", return_value=seconds):
+            return translating.Translator._pace_now(t, now)
 
 
 if __name__ == "__main__":

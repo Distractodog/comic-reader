@@ -36,7 +36,7 @@ CONVERTED = {".cbr", ".cb7", ".cbt", ".rar", ".7z", ".pdf"}
 SUFFIX = " (English)"
 PICTURES = (".jpg", ".jpeg", ".png", ".webp")
 START_AGAIN = 600  # seconds between tries to start Manga Drop when it stopped by itself
-USUAL_PACE = 55  # seconds a page, as measured on a laptop without a graphics card
+USUAL_PACE = 6  # seconds a page, as measured on a laptop without a graphics card
 
 
 def _home() -> Path:
@@ -80,12 +80,12 @@ def _start_manga_drop() -> None:
 
 
 def _seconds_per_page() -> float:
-    """From the last comics Manga Drop finished."""
+    """From the last comics Manga Drop finished. Only a few, so a faster version soon shows."""
     try:
         text = (_home() / "logs" / "mangadrop.log").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return USUAL_PACE
-    past = re.findall(r" pages=(\d+) seconds=([\d.]+) result=(?:success|partial)", text)[-10:]
+    past = re.findall(r" pages=(\d+) seconds=([\d.]+) result=(?:success|partial)", text)[-3:]
     pages = sum(int(p) for p, _ in past)
     return sum(float(s) for _, s in past) / pages if pages else USUAL_PACE
 
@@ -203,6 +203,7 @@ class Translator(QObject):
                 job["state"] = "waiting"
         self._work: queue.Queue = queue.Queue()
         self._counted: dict[tuple, int] = {}
+        self._seen: list[tuple[str, int, float]] = []  # when each page of the current comic began
         self._tried = -START_AGAIN
         self.note = ""  # what a button just did, shown for a few seconds
         self._note_off = QTimer(self)
@@ -487,12 +488,31 @@ class Translator(QObject):
             rows.append({"title": p.stem, "pages": of or self._page_count(p), "page": at,
                          "job": None, "name": p.name})
         rows.sort(key=lambda r: (not r["page"], natural_key(r["name"])))
-        pace, ends = _seconds_per_page(), 0.0
+        now = next(((r["name"], r["page"]) for r in rows if r["page"]), None)
+        pace, ends = self._pace_now(now) or _seconds_per_page(), 0.0
         for r in rows:
             r["seconds"] = max(1, r["pages"] - max(0, r["page"] - 1)) * pace
             ends += r["seconds"]
             r["ends"] = ends
         return rows
+
+    def _pace_now(self, now: tuple[str, int] | None) -> float | None:
+        """Seconds a page of the comic being translated, over its last pages."""
+        if now is None:
+            self._seen = []
+            return None
+        name, page = now
+        if self._seen and (self._seen[-1][0] != name or page < self._seen[-1][1]):
+            self._seen = []
+        if not self._seen or page > self._seen[-1][1]:
+            self._seen = [*self._seen, (name, page, time.monotonic())][-20:]
+        # The first page seen may have been going for a while, so count from the next one.
+        seen = self._seen[1:]
+        pages = seen[-1][1] - seen[0][1] if seen else 0
+        if pages < 3:
+            return None
+        # A page that takes long counts as soon as it is slower than the rest.
+        return max((seen[-1][2] - seen[0][2]) / pages, (time.monotonic() - seen[0][2]) / (pages + 1))
 
     @staticmethod
     def _page_now(outbox: Path) -> tuple[str, int, int] | None:
