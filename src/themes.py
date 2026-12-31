@@ -79,8 +79,8 @@ DARK: dict = {
     "selection_bg":     "#c10606",
 }
 
-# The app's own font, best match first: Windows, then Mac, then Linux.
-UI_FONTS = ["Segoe UI", "Helvetica Neue", "Noto Sans", "Arial"]
+# The app's own font, best match first: Mac, then Linux. Windows has its own list.
+UI_FONTS = ["Helvetica Neue", "Noto Sans", "Arial"]
 if sys.platform == "win32":
     # Smooth fonts for the letters Segoe UI lacks. Left to itself, Windows picks
     # an old bitmap font for Japanese.
