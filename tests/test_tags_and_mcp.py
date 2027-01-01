@@ -19,7 +19,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(ROOT / "src"))
 
 from PIL import Image  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 import main  # noqa: E402
 import prefs  # noqa: E402
@@ -151,6 +151,42 @@ class App(Base):
         d._enter()
         self.assertEqual(sorted(d.added()), ["Brand new", "Horror"])
         self.assertEqual(d.removed(), ["Short"])
+
+    def test_a_whole_folder_gets_tags_at_once(self):
+        from unittest import mock
+        import themes
+        from tags_view import TagDialog
+        shelf, lib = self.w._bookshelf, self.w._bookshelf._library
+        one, two = self.ids["Alpha 1"], self.ids["Alpha 2"]
+        lib.add_tags_to_comics([one], ["Mine"])
+        on_shelf = lib.create_shelf("S")
+        lib.add_comic_to_shelf(two, on_shelf)       # a comic on a shelf is still in its folder
+        picks, heads = ["Horror", "Long"], []
+
+        def choose(dlg):
+            heads.append(dlg.findChildren(QLabel)[0].text())
+            for name in picks:
+                dlg._input.setText(name)
+                dlg._enter()
+            return TagDialog.DialogCode.Accepted
+
+        def unpick(dlg):
+            dlg._toggle("Horror")
+            return TagDialog.DialogCode.Accepted
+
+        def pop_up(menu, *_):
+            next(x for x in menu.actions() if x.text() == "Tag all 2 comics…").trigger()
+
+        with mock.patch.object(themes.TileMenu, "pop_up", pop_up):
+            with mock.patch.object(TagDialog, "exec", choose):
+                shelf._show_folder_menu(str(COMICS / "Alpha"), 0, 0)
+            self.assertEqual(heads, ["Alpha: 2 comics"])
+            self.assertEqual([lib.get_tags_for_comic(i) for i in (one, two)], [["Horror", "Long", "Mine"], ["Horror", "Long"]])
+            self.assertEqual(lib.get_tags_for_comic(self.ids["Gamma"]), [])
+            with mock.patch.object(TagDialog, "exec", unpick):
+                shelf._show_folder_menu(str(COMICS / "Alpha"), 0, 0)
+        lib.delete_shelf(on_shelf)
+        self.assertEqual([lib.get_tags_for_comic(i) for i in (one, two)], [["Long", "Mine"], ["Long"]])
 
     def test_the_dialog_shows_the_whole_tag_list_in_alphabetical_order(self):
         from unittest import mock

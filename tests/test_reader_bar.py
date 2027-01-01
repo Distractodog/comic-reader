@@ -112,7 +112,7 @@ class ReaderBar(unittest.TestCase):
         one, whole, two = ([t for t in texts if t not in optional] for texts in seen)
         self.assertEqual(one, ["Mark as read", "Mark as unread", "Add to favorites", "Tags…", "Set as background",
                                "Set as folder cover", "Change cover", "Remove from library…", "Delete from disk…"])
-        self.assertEqual(whole, ["Mark as read", "Mark as unread", "Add to favorites", "Set as background",
+        self.assertEqual(whole, ["Mark as read", "Mark as unread", "Add to favorites", "Tag all 2 comics…", "Set as background",
                                  "Choose cover image…", "Hide this folder"])
         self.assertEqual(two, ["Mark as read", "Mark as unread", "Add to favorites", "Tags… (2 selected)",
                                "Remove 2 from library…", "Delete 2 from disk…"])

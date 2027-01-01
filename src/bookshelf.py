@@ -3108,23 +3108,22 @@ class BookshelfView(QWidget):
             self._library.delete_tag(tag)
             self.refresh_in_place()
 
-    def _edit_tags(self, comic_ids: list[int]) -> None:
-        if self.pick_tags(comic_ids, self):
+    def _edit_tags(self, comic_ids: list[int], title: str = "") -> None:
+        if self.pick_tags(comic_ids, self, title):
             if self._selection_mode:
                 self._exit_selection_mode()
             self.refresh_in_place()
 
-    def pick_tags(self, comic_ids: list[int], parent) -> bool:
+    def pick_tags(self, comic_ids: list[int], parent, title: str = "") -> bool:
         """Tick tags on or off for one comic, or for several at once. True once saved."""
         if not comic_ids:
             return False
         have = [set(self._library.get_tags_for_comic(cid)) for cid in comic_ids]
         shared = sorted(set.intersection(*have), key=str.lower)
-        if len(comic_ids) == 1:
+        if not title and len(comic_ids) == 1:
             comic = self._library.get_comic_by_id(comic_ids[0])
             title = (comic_name(comic)) if comic else "Tags"
-        else:
-            title = f"{len(comic_ids)} comics"
+        title = title or f"{len(comic_ids)} comics"
         known = tag_list()                      # the whole list, also the tags no comic has yet
         used = self._library.get_tag_counts()
         mine = {name.lower() for name, _ in used}
@@ -4270,6 +4269,12 @@ class BookshelfView(QWidget):
             return
         menu = themes.TileMenu(parent=self)
         self._add_reading_entries(menu, [c.id for c in comics])
+        menu.addSeparator()
+        inside = self._library.get_all_comics_below(folder_path)
+        n = len(inside)
+        menu.addAction("Tags…" if n == 1 else f"Tag all {n} comics…").triggered.connect(
+            lambda: self._edit_tags([c.id for c in inside],
+                                    f"{Path(folder_path).name}: {n} comic{'s' if n != 1 else ''}"))
         menu.addSeparator()
         scope = self._folder_menu_background_scope(folder_path)
         menu.addAction("Set as background").triggered.connect(

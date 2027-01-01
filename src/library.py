@@ -2131,6 +2131,10 @@ class Library:
         """Every comic in a folder and its subfolders that is on no shelf."""
         return [c for c in self.get_unsorted_comics() if is_inside(_parent_dir(c.file_path), folder_path)]
 
+    def get_all_comics_below(self, folder_path: str) -> list[Comic]:
+        """Every comic in a folder and its subfolders, also those on a shelf."""
+        return [c for c in self.get_all_comics() if is_inside(_parent_dir(c.file_path), folder_path)]
+
     def get_unsorted_comics_in_folder(
         self, folder_path: str, *, sort_by: str = "title", order: str = "asc"
     ) -> list[Comic]:
@@ -2346,22 +2350,25 @@ class Library:
         normalized = [n.strip() for n in tag_names if n.strip()]
         if not normalized:
             return
-        for comic_id in comic_ids:
-            existing = set(self.get_tags_for_comic(comic_id))
-            merged = sorted(existing | set(normalized), key=str.lower)
-            self.set_tags_for_comic(comic_id, merged)
+        with self.transaction() as cur:         # one write for all: a folder can hold hundreds
+            for name in normalized:
+                cur.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", (name,))
+                tag_id = cur.execute("SELECT id FROM tags WHERE name = ? COLLATE NOCASE", (name,)).fetchone()["id"]
+                cur.executemany("INSERT OR IGNORE INTO comic_tags (comic_id, tag_id)"
+                                " SELECT id, ? FROM comics WHERE id = ?",
+                                [(tag_id, comic_id) for comic_id in comic_ids])
 
     def remove_tags_from_comics(self, comic_ids: list[int], tag_names: list[str]) -> None:
         """Remove specific tags from comics; other tags stay."""
         normalized = {n.strip().lower() for n in tag_names if n.strip()}
         if not normalized:
             return
-        for comic_id in comic_ids:
-            remaining = [
-                t for t in self.get_tags_for_comic(comic_id)
-                if t.lower() not in normalized
-            ]
-            self.set_tags_for_comic(comic_id, remaining)
+        with self.transaction() as cur:
+            for name in normalized:
+                cur.executemany("DELETE FROM comic_tags WHERE comic_id = ? AND tag_id IN"
+                                " (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)",
+                                [(comic_id, name) for comic_id in comic_ids])
+        self._prune_unused_tags()
 
     def _prune_unused_tags(self) -> None:
         with self.transaction() as cur:
